@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+
+# Local data: database, snapshots, seals, backups
+data/
+
+# Secrets: never commit keys or env files
+keys/
+*.key
+.env

@@ -1,0 +1,5 @@
+requests>=2.32
+PyYAML>=6.0.3
+cryptography>=46
+tzdata>=2025.2
+opentimestamps>=0.4.5

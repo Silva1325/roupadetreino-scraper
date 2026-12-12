@@ -1,0 +1,95 @@
+# Configuração do roupadetreino-scraper.
+# Caminhos relativos são relativos a este ficheiro.
+# Nada aqui é secreto: as chaves ficam em keys/ (ignorado pelo git).
+
+timezone: Europe/Lisbon          # define o "dia" de cada recolha
+database_path: data/roupadetreino.db
+snapshots_dir: data/snapshots    # ficheiros do dia + selos + provas OpenTimestamps
+
+http:
+  user_agent: "roupadetreino-scraper/0.1"
+  min_delay_seconds: 5           # pausa mínima entre pedidos ao mesmo site (mínimo 1)
+  jitter_seconds: 3              # pausa extra aleatória, 0 a N segundos
+  timeout_seconds: 30
+  max_retries: 3                 # só para 429 e erros 5xx
+  backoff_base_seconds: 10       # 10s, 20s, 40s...
+  max_backoff_seconds: 300       # se o site pedir mais do que isto, desiste
+  respect_robots_txt: true
+
+anchoring:
+  enabled: true                  # regista o hash de cada selo nos calendários públicos OpenTimestamps
+
+backup:
+  enabled: true
+  directory: data/backups        # mais tarde: disco externo ou pasta sincronizada
+  public_key_file: keys/backup_public.key   # a chave privada NÃO deve ficar nesta máquina
+  keep: 30                       # número de backups encriptados a manter
+
+# currency:    a moeda dos preços. Em cada recolha, o scraper abre a página de um
+#              produto para confirmar que a loja diz esta moeda e o mesmo preço.
+#              Se não bater certo, essa loja não é gravada nesse dia.
+# market_path: (opcional, Shopify) a loja de um país, ex. /en-pt para Portugal.
+#
+# Filtro por loja (o que entra na base de dados):
+#   include_categories: se existir, só entram categorias que comecem por um destes nomes
+#   exclude_categories: categorias que comecem por um destes nomes ficam de fora (ganha sempre)
+#   skip_zero_price:    ignora produtos com todos os preços a 0 (por omissão: true)
+# Os nomes comparam-se pelo início e sem distinguir maiúsculas:
+# "Accessories:Luxury" também exclui "Accessories:Luxury:Bag:Duffle".
+#
+# O que o site quer: roupa (mulher e homem), meias, roupa interior desportiva,
+# bonés/gorros/headbands, calçado, equipamento de treino (luvas, cintos, straps,
+# joelheiras), sacos de ginásio, garrafas/shakers, toalhas e tapetes.
+# Fica de fora: luxo, beleza, bem-estar, livros, cartões-presente, produtos
+# internos/teste e suplementos.
+sources:
+  youngla:
+    type: shopify
+    enabled: false               # responde 429 logo ao 1.º pedido, mesmo após 12 min sem pedidos
+    base_url: https://www.youngla.com
+    currency: USD                # a confirmar: sem loja UE conhecida
+    # 12/12/2026: Cloudflare responde sempre 429 ao /products.json, com Retry-After: 60 fixo.
+    # Não é um limite de ritmo: insistir não resolve. Alternativa: programa de afiliados.
+
+  gymshark:
+    type: shopify
+    enabled: false               # 1ª recolha: 403, a loja recusa este acesso
+    base_url: https://www.gymshark.com
+    currency: EUR
+
+  aloyoga:
+    type: shopify
+    enabled: true
+    base_url: https://www.aloyoga.com
+    # Sem market_path a Alo dá os preços dos EUA em USD. A loja portuguesa (/en-pt)
+    # dá os preços PT em EUR (testado a 12/12/2026: legging Burgundy a 102 EUR, como no site PT).
+    market_path: /en-pt
+    currency: EUR
+    exclude_categories:
+      - "Accessories:Luxury"     # malas de pele, carteiras, óculos de sol
+      - "Beauty"
+      - "Wellness"
+      - "Books"
+      - "Gift Card"
+      - "E Gift Card"
+      - "Internal"               # sacos de oferta, pontos de recompensa, calendários
+      - "DNU"                    # produtos falsos internos ("Dummy Product")
+
+  # Scrapers à medida ainda por escrever: precisam de inspeção dos sites.
+  gasp:
+    type: gasp
+    enabled: false               # não é Shopify (/products.json deu 404)
+    base_url: https://www.gaspofficial.com
+    currency: EUR
+
+  prozis:
+    type: prozis
+    enabled: false
+    base_url: https://www.prozis.com/pt/pt
+    currency: EUR
+
+  myprotein:
+    type: myprotein
+    enabled: false
+    base_url: https://www.myprotein.pt
+    currency: EUR

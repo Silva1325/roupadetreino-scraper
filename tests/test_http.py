@@ -1,0 +1,210 @@
+import json
+from decimal import Decimal
+
+import pytest
+import requests
+
+from roupadetreino.config import HttpSettings
+from roupadetreino.http import BlockedError, FetchError, PoliteClient
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, body="", headers=None):
+        self.status_code = status_code
+        self.text = body if isinstance(body, str) else json.dumps(body)
+        self.headers = headers or {}
+
+    def json(self, **kwargs):
+        return json.loads(self.text, **kwargs)
+
+
+class FakeSession:
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.headers = {}
+        self.urls = []
+
+    def get(self, url, params=None, timeout=None):
+        self.urls.append(url)
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class FakeTime:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def clock(self):
+        return self.now
+
+
+def client(responses, robots=False, **overrides):
+    settings = HttpSettings(user_agent="test-agent", min_delay_seconds=5, jitter_seconds=0,
+                            max_retries=2, backoff_base_seconds=10, max_backoff_seconds=60,
+                            respect_robots_txt=robots, **overrides)
+    t = FakeTime()
+    session = FakeSession(responses)
+    c = PoliteClient(settings, session=session, sleep=t.sleep, clock=t.clock, jitter=lambda a, b: 0.0)
+    return c, session, t
+
+
+def test_waits_between_requests_to_the_same_site():
+    c, _, t = client([FakeResponse(body={}), FakeResponse(body={})])
+    c.get("https://shop.example.com/a")
+    c.get("https://shop.example.com/b")
+    assert t.sleeps == [5]
+
+
+def test_json_numbers_become_decimal_not_float():
+    c, _, _ = client([FakeResponse(body='{"price": 19.99}')])
+    assert c.get_json("https://shop.example.com/x")["price"] == Decimal("19.99")
+
+
+def test_retries_429_with_exponential_backoff():
+    c, session, t = client([FakeResponse(429), FakeResponse(503), FakeResponse(body={"ok": 1})])
+    assert c.get_json("https://shop.example.com/x") == {"ok": 1}
+    assert len(session.urls) == 3
+    assert t.sleeps == [10, 20]       # backoff covers the 5s politeness gap
+
+
+def test_respects_retry_after():
+    c, _, t = client([FakeResponse(429, headers={"Retry-After": "30"}), FakeResponse(body={})])
+    c.get("https://shop.example.com/x")
+    assert t.sleeps == [30]
+
+
+def test_gives_up_when_asked_to_wait_too_long():
+    c, _, _ = client([FakeResponse(429, headers={"Retry-After": "3600"})])
+    with pytest.raises(FetchError, match="above the limit"):
+        c.get("https://shop.example.com/x")
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_stops_immediately_when_refused(status):
+    c, session, _ = client([FakeResponse(status), FakeResponse(body={})])
+    with pytest.raises(BlockedError):
+        c.get("https://shop.example.com/x")
+    assert len(session.urls) == 1     # no insisting
+
+
+def test_404_is_not_retried():
+    c, session, _ = client([FakeResponse(404)])
+    with pytest.raises(FetchError):
+        c.get("https://shop.example.com/x")
+    assert len(session.urls) == 1
+
+
+def test_network_errors_are_retried_then_reported():
+    err = requests.ConnectionError("boom")
+    c, session, _ = client([err, err, err])
+    with pytest.raises(FetchError, match="network error"):
+        c.get("https://shop.example.com/x")
+    assert len(session.urls) == 3
+
+
+def test_robots_txt_disallow_is_respected():
+    robots = FakeResponse(body="User-agent: *\nDisallow: /private\n")
+    c, session, _ = client([robots, FakeResponse(body={})], robots=True)
+    c.get("https://shop.example.com/products.json")
+    with pytest.raises(BlockedError, match="robots.txt"):
+        c.get("https://shop.example.com/private/x")
+    assert session.urls == ["https://shop.example.com/robots.txt", "https://shop.example.com/products.json"]
+
+
+def test_missing_robots_txt_allows_everything():
+    c, _, _ = client([FakeResponse(404), FakeResponse(body={})], robots=True)
+    c.get("https://shop.example.com/products.json")
+
+
+def test_refused_robots_txt_blocks_the_site():
+    c, _, _ = client([FakeResponse(403)], robots=True)
+    with pytest.raises(BlockedError):
+        c.get("https://shop.example.com/products.json")
+
+
+# -- 429: wait once, then stop the site for the run ---------------------------
+
+def test_second_429_stops_the_site_for_the_rest_of_the_run():
+    c, session, t = client([FakeResponse(429, headers={"Retry-After": "30"}),
+                            FakeResponse(429, headers={"Retry-After": "30"}),
+                            FakeResponse(body={})])
+    with pytest.raises(BlockedError, match="429 again"):
+        c.get("https://shop.example.com/products.json")
+    assert len(session.urls) == 2            # one wait, one retry, no more
+    assert t.sleeps == [30]
+    with pytest.raises(BlockedError, match="no more requests this run"):
+        c.get("https://shop.example.com/products.json?page=2")
+    assert len(session.urls) == 2            # nothing sent to a stopped site
+    other = client([FakeResponse(body={})])[0]   # a fresh run starts clean
+    other.get("https://shop.example.com/products.json")
+
+
+def test_stopping_one_site_does_not_stop_the_others():
+    c, session, _ = client([FakeResponse(403), FakeResponse(body={})])
+    with pytest.raises(BlockedError):
+        c.get("https://a.example.com/x")
+    c.get("https://b.example.com/x")
+    assert session.urls == ["https://a.example.com/x", "https://b.example.com/x"]
+
+
+def test_429_asking_too_long_a_wait_also_stops_the_site():
+    c, session, _ = client([FakeResponse(429, headers={"Retry-After": "3600"})])
+    with pytest.raises(BlockedError, match="above the limit"):
+        c.get("https://shop.example.com/x")
+    with pytest.raises(BlockedError, match="no more requests"):
+        c.get("https://shop.example.com/y")
+    assert len(session.urls) == 1
+
+
+def test_5xx_still_gets_all_retries():
+    c, session, t = client([FakeResponse(503), FakeResponse(502), FakeResponse(body={})])
+    c.get("https://shop.example.com/x")
+    assert len(session.urls) == 3 and t.sleeps == [10, 20]
+
+
+# -- Retry-After as an HTTP date ----------------------------------------------
+
+def test_retry_after_as_http_date_is_respected():
+    c, _, t = client([FakeResponse(429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:45 GMT"}),
+                      FakeResponse(body={})])
+    c._wall_clock = lambda: 1792567725.0 - 45          # 45 s before that date
+    c.get("https://shop.example.com/x")
+    assert t.sleeps == [45]
+
+
+def test_unreadable_retry_after_keeps_our_own_backoff():
+    c, _, t = client([FakeResponse(429, headers={"Retry-After": "soon"}), FakeResponse(body={})])
+    c.get("https://shop.example.com/x")
+    assert t.sleeps == [10]
+
+
+# -- robots.txt ---------------------------------------------------------------
+
+def test_rate_limited_robots_txt_blocks_the_site_instead_of_allowing_all():
+    c, session, _ = client([FakeResponse(429), FakeResponse(429), FakeResponse(body={})], robots=True)
+    with pytest.raises(BlockedError):
+        c.get("https://shop.example.com/products.json")
+    assert session.urls == ["https://shop.example.com/robots.txt"] * 2
+
+
+def test_crawl_delay_from_robots_txt_is_honoured():
+    robots = FakeResponse(body="User-agent: *\nCrawl-delay: 20\n")
+    c, _, t = client([robots, FakeResponse(body={}), FakeResponse(body={})], robots=True)
+    c.get("https://shop.example.com/a")
+    c.get("https://shop.example.com/b")
+    assert t.sleeps == [20, 20]              # 20 s instead of our 5 s
+
+
+def test_crawl_delay_above_the_limit_stops_the_site():
+    robots = FakeResponse(body="User-agent: *\nCrawl-delay: 3600\n")
+    c, session, _ = client([robots, FakeResponse(body={})], robots=True)
+    with pytest.raises(BlockedError, match="Crawl-delay|between requests"):
+        c.get("https://shop.example.com/a")
+    assert session.urls == ["https://shop.example.com/robots.txt"]

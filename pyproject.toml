@@ -1,0 +1,9 @@
+[project]
+name = "roupadetreino-scraper"
+version = "0.1.0"
+description = "Polite daily price collector for gym clothing brands (Portuguese market)"
+requires-python = ">=3.14"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

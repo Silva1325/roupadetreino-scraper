@@ -1,0 +1,49 @@
+{
+  "products": [
+    {
+      "id": 1001,
+      "title": "Example Training Hoodie",
+      "handle": "example-training-hoodie",
+      "product_type": "Hoodies",
+      "tags": ["BVCategory:Women", "Sale:Hoodies"],
+      "options": [
+        {"name": "Colour", "position": 1, "values": ["Black", "Grey"]},
+        {"name": "Size", "position": 2, "values": ["S", "M"]}
+      ],
+      "variants": [
+        {"id": 2001, "option1": "Black", "option2": "S", "option3": null,
+         "price": "45.00", "compare_at_price": "60.00", "available": true},
+        {"id": 2002, "option1": "Black", "option2": "M", "option3": null,
+         "price": "45.00", "compare_at_price": "60.00", "available": false},
+        {"id": 2003, "option1": "Grey", "option2": "S", "option3": null,
+         "price": "49.99", "compare_at_price": null, "available": true}
+      ],
+      "images": [
+        {"src": "https://cdn.example.com/hoodie-black.jpg?v=1", "position": 1, "variant_ids": [2001, 2002]},
+        {"src": "https://cdn.example.com/hoodie-grey.jpg?v=1", "position": 2, "variant_ids": [2003]},
+        {"src": "https://cdn.example.com/hoodie-detail.jpg?v=1", "position": 3, "variant_ids": []},
+        {"src": "http://insecure.example.com/x.jpg", "position": 4, "variant_ids": []}
+      ]
+    },
+    {
+      "id": 1002,
+      "title": "Example Shorts",
+      "handle": "example-shorts",
+      "product_type": "",
+      "tags": "Men, Shorts",
+      "options": [{"name": "Title", "position": 1, "values": ["Default Title"]}],
+      "variants": [
+        {"id": 2004, "option1": "Default Title", "price": "25", "compare_at_price": "0.00", "available": true}
+      ],
+      "images": []
+    },
+    {
+      "id": 1003,
+      "title": "Broken Product",
+      "handle": "broken",
+      "options": [],
+      "variants": [{"id": 2005, "price": "not-a-price", "available": true}],
+      "images": []
+    }
+  ]
+}

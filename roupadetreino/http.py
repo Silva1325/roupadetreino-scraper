@@ -1,0 +1,202 @@
+"""A deliberately polite HTTP client.
+
+- one request at a time, with a minimum pause (plus random jitter) per site;
+- honours robots.txt, including Crawl-delay;
+- retries 5xx and network errors with exponential backoff;
+- 429 ("too many requests"): waits once as asked (Retry-After), and if the
+  site still answers 429, stops that site for the rest of the run;
+- stops immediately on 401/403 instead of insisting (insisting is what gets
+  an IP blocked for longer); a stopped site gets no more requests this run;
+- certificate verification is always on.
+"""
+
+from __future__ import annotations
+
+import email.utils
+import logging
+import random
+import time
+from collections.abc import Callable
+from datetime import UTC
+from decimal import Decimal
+from typing import Any
+from urllib.parse import urlsplit
+from urllib.robotparser import RobotFileParser
+
+import requests
+
+from .config import HttpSettings
+
+log = logging.getLogger(__name__)
+
+RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+
+class FetchError(Exception):
+    """A request failed and should not be retried further."""
+
+
+class BlockedError(FetchError):
+    """The site refused access (401/403 or robots.txt). Stop that source."""
+
+
+class PoliteClient:
+    def __init__(
+        self,
+        settings: HttpSettings,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        jitter: Callable[[float, float], float] = random.uniform,
+        wall_clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.settings = settings
+        self.session = session or requests.Session()
+        self.session.headers.update({
+            "User-Agent": settings.user_agent,
+            "Accept": "application/json, text/html;q=0.9, */*;q=0.5",
+            "Accept-Language": "pt-PT,pt;q=0.9,en;q=0.8",
+        })
+        self._sleep = sleep
+        self._clock = clock
+        self._jitter = jitter
+        self._wall_clock = wall_clock
+        self._last_request: dict[str, float] = {}
+        self._robots: dict[str, RobotFileParser] = {}
+        self._crawl_delay: dict[str, float] = {}   # host -> seconds asked by robots.txt
+        self._stopped: dict[str, str] = {}         # host -> why it gets no more requests this run
+
+    # -- public API -------------------------------------------------------
+
+    def get(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
+        host = urlsplit(url).netloc
+        if host in self._stopped:
+            raise BlockedError(f"{host}: no more requests this run ({self._stopped[host]})")
+        if self.settings.respect_robots_txt and not self.allowed(url):
+            raise BlockedError(f"robots.txt disallows {url}")
+        crawl_delay = self._crawl_delay.get(host, 0.0)
+        if crawl_delay > self.settings.max_backoff_seconds:
+            raise self._stop(host, f"robots.txt asks for {crawl_delay:.0f}s between requests, above the limit")
+        return self._get_with_retries(url, params)
+
+    def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        response = self.get(url, params)
+        try:
+            # Decimal, never float: prices must stay exact.
+            return response.json(parse_float=Decimal)
+        except ValueError as exc:
+            raise FetchError(f"response from {url} is not valid JSON") from exc
+
+    def allowed(self, url: str) -> bool:
+        parts = urlsplit(url)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        parser = self._robots.get(origin)
+        if parser is None:
+            parser = self._load_robots(origin)
+            self._robots[origin] = parser
+        return parser.can_fetch(self.settings.user_agent, url)
+
+    # -- internals --------------------------------------------------------
+
+    def _load_robots(self, origin: str) -> RobotFileParser:
+        parser = RobotFileParser()
+        robots_url = f"{origin}/robots.txt"
+        try:
+            response = self._get_with_retries(robots_url, None, raise_for_status=False)
+        except FetchError as exc:
+            # Refused (401/403) or unreadable robots.txt: be conservative and stop.
+            log.warning("could not read %s (%s); treating site as disallowed", robots_url, exc)
+            parser.disallow_all = True
+            return parser
+        if 400 <= response.status_code < 500:
+            parser.allow_all = True          # no robots.txt: everything allowed
+        else:
+            parser.parse(response.text.splitlines())
+            delay = parser.crawl_delay(self.settings.user_agent)
+            if delay:
+                self._crawl_delay[urlsplit(origin).netloc] = float(delay)
+        return parser
+
+    def _wait_turn(self, host: str) -> None:
+        last = self._last_request.get(host)
+        if last is None:
+            return
+        base = max(self.settings.min_delay_seconds, self._crawl_delay.get(host, 0.0))
+        delay = base + self._jitter(0.0, self.settings.jitter_seconds)
+        elapsed = self._clock() - last
+        if elapsed < delay:
+            self._sleep(delay - elapsed)
+
+    def _get_with_retries(
+        self,
+        url: str,
+        params: dict[str, Any] | None,
+        raise_for_status: bool = True,
+    ) -> requests.Response:
+        host = urlsplit(url).netloc
+        attempts = self.settings.max_retries + 1
+        rate_limited = False
+        for attempt in range(attempts):
+            self._wait_turn(host)
+            try:
+                response = self.session.get(url, params=params, timeout=self.settings.timeout_seconds)
+            except requests.RequestException as exc:
+                self._last_request[host] = self._clock()
+                if attempt + 1 >= attempts:
+                    raise FetchError(f"network error for {url}: {exc}") from exc
+                self._backoff(attempt, None, url, f"network error: {exc}")
+                continue
+            self._last_request[host] = self._clock()
+
+            status = response.status_code
+            if status < 400:
+                return response
+            if status in (401, 403):
+                raise self._stop(host, f"{url} answered {status}: access refused")
+            if status == 429:
+                # Insisting on a site that says "too many requests" only makes it worse:
+                # wait once as asked, then give up on that site for this run.
+                if rate_limited or attempt + 1 >= attempts:
+                    raise self._stop(host, f"{url} answered HTTP 429 again after waiting: rate limited")
+                rate_limited = True
+                try:
+                    self._backoff(attempt, response.headers.get("Retry-After"), url, "HTTP 429")
+                except FetchError as exc:
+                    raise self._stop(host, str(exc)) from None
+                continue
+            if status in RETRYABLE_STATUS and attempt + 1 < attempts:
+                self._backoff(attempt, response.headers.get("Retry-After"), url, f"HTTP {status}")
+                continue
+            if not raise_for_status and status < 500:
+                return response
+            raise FetchError(f"{url} answered HTTP {status}")
+        raise FetchError(f"giving up on {url}")  # pragma: no cover (loop always returns/raises)
+
+    def _stop(self, host: str, reason: str) -> BlockedError:
+        """Send no more requests to this host for the rest of the run."""
+        self._stopped[host] = reason
+        return BlockedError(f"{reason}; stopping this site for this run")
+
+    def _retry_after_seconds(self, value: str) -> float | None:
+        """Retry-After is either a number of seconds or an HTTP date."""
+        try:
+            return float(value)
+        except ValueError:
+            pass
+        try:
+            when = email.utils.parsedate_to_datetime(value)
+        except (TypeError, ValueError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=UTC)
+        return max(0.0, when.timestamp() - self._wall_clock())
+
+    def _backoff(self, attempt: int, retry_after: str | None, url: str, reason: str) -> None:
+        wait = self.settings.backoff_base_seconds * (2 ** attempt)
+        asked = self._retry_after_seconds(retry_after) if retry_after is not None else None
+        if asked is not None and asked > wait:
+            wait = asked
+        if wait > self.settings.max_backoff_seconds:
+            raise FetchError(f"{url}: asked to wait {wait:.0f}s ({reason}), above the limit; stopping")
+        log.info("%s on %s; waiting %.0fs before retrying", reason, url, wait)
+        self._sleep(wait)
