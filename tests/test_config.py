@@ -13,12 +13,15 @@ def test_project_config_is_valid():
     assert config.timezone == "Europe/Lisbon"
     assert config.database_path.is_absolute()
     scrapers = build_scrapers(config.sources)
-    assert {s.source for s in scrapers} == {"aloyoga"}
+    assert {s.source for s in scrapers} == {"aloyoga", "myprotein"}
     alo = build_filters(config.sources)["aloyoga"]
     assert "Internal" in alo.exclude_categories and alo.skip_zero_price
     alo_scraper = next(s for s in scrapers if s.source == "aloyoga")
     assert alo_scraper.currency == "EUR"
     assert alo_scraper.store_url == "https://www.aloyoga.com/en-pt"
+    mp = next(s for s in scrapers if s.source == "myprotein")
+    assert "/p/sports-clothing/" in mp.include_paths
+    assert not any("nutrition" in path for path in mp.include_paths)
 
 
 @pytest.mark.parametrize("market_path", ["en-pt", "/en-pt/", "/en pt", 351])
@@ -85,3 +88,16 @@ def test_missing_file(tmp_path):
 def test_enabled_must_be_true_or_false(tmp_path):
     with pytest.raises(ConfigError, match="enabled"):
         load_config(write(tmp_path, cfg().replace("enabled: true", 'enabled: "false"')))
+
+
+def test_myprotein_needs_include_paths(tmp_path):
+    with pytest.raises(ConfigError, match="include_paths is required"):
+        load_config(write(tmp_path, cfg(type="myprotein")))
+
+
+@pytest.mark.parametrize("paths", ["/p/sports-clothing/", '["p/sports-clothing/"]', "[1]"])
+def test_include_paths_must_be_a_list_of_paths(tmp_path, paths):
+    text = cfg(type="myprotein").replace("currency: EUR}", f"currency: EUR, include_paths: {paths}}}")
+    with pytest.raises(ConfigError, match="include_paths must be"):
+        load_config(write(tmp_path, text))
+

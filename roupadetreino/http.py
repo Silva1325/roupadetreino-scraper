@@ -21,11 +21,11 @@ from datetime import UTC
 from decimal import Decimal
 from typing import Any
 from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
 
 import requests
 
 from .config import HttpSettings
+from .robots import RobotsRules
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +62,7 @@ class PoliteClient:
         self._jitter = jitter
         self._wall_clock = wall_clock
         self._last_request: dict[str, float] = {}
-        self._robots: dict[str, RobotFileParser] = {}
+        self._robots: dict[str, RobotsRules] = {}
         self._crawl_delay: dict[str, float] = {}   # host -> seconds asked by robots.txt
         self._stopped: dict[str, str] = {}         # host -> why it gets no more requests this run
 
@@ -87,6 +87,20 @@ class PoliteClient:
         except ValueError as exc:
             raise FetchError(f"response from {url} is not valid JSON") from exc
 
+    def get_text(self, url: str, params: dict[str, Any] | None = None) -> tuple[str, str]:
+        """The page as text, and its final URL (after redirects).
+
+        Decoded with the charset the server declares, or UTF-8 when it declares
+        none: requests would otherwise guess ISO-8859-1 and garble accents.
+        """
+        response = self.get(url, params)
+        declared = "charset=" in response.headers.get("Content-Type", "").lower()
+        encoding = response.encoding if declared and response.encoding else "utf-8"
+        try:
+            return response.content.decode(encoding, errors="replace"), response.url
+        except LookupError as exc:
+            raise FetchError(f"{url}: unknown charset {encoding!r}") from exc
+
     def allowed(self, url: str) -> bool:
         parts = urlsplit(url)
         origin = f"{parts.scheme}://{parts.netloc}"
@@ -98,23 +112,20 @@ class PoliteClient:
 
     # -- internals --------------------------------------------------------
 
-    def _load_robots(self, origin: str) -> RobotFileParser:
-        parser = RobotFileParser()
+    def _load_robots(self, origin: str) -> RobotsRules:
         robots_url = f"{origin}/robots.txt"
         try:
             response = self._get_with_retries(robots_url, None, raise_for_status=False)
         except FetchError as exc:
             # Refused (401/403) or unreadable robots.txt: be conservative and stop.
             log.warning("could not read %s (%s); treating site as disallowed", robots_url, exc)
-            parser.disallow_all = True
-            return parser
+            return RobotsRules(disallow_all=True)
         if 400 <= response.status_code < 500:
-            parser.allow_all = True          # no robots.txt: everything allowed
-        else:
-            parser.parse(response.text.splitlines())
-            delay = parser.crawl_delay(self.settings.user_agent)
-            if delay:
-                self._crawl_delay[urlsplit(origin).netloc] = float(delay)
+            return RobotsRules(allow_all=True)     # no robots.txt: everything allowed
+        parser = RobotsRules.parse(response.content.decode("utf-8", errors="replace"))
+        delay = parser.crawl_delay(self.settings.user_agent)
+        if delay:
+            self._crawl_delay[urlsplit(origin).netloc] = delay
         return parser
 
     def _wait_turn(self, host: str) -> None:

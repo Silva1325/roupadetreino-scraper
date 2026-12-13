@@ -18,6 +18,8 @@ from tests.conftest import make_product
     (None, [], "Calções Homem", "men"),
     (None, [], "Leggings Mulher", "women"),
     (None, ["master-woman-sale"], None, "women"),
+    (None, [], "MP Feminina Basics Barrel Leg Calças de treino", "women"),
+    (None, [], "Calções Running Masculino", "men"),
 ])
 def test_infer_gender(category, tags, name, expected):
     assert infer_gender(category, tags, name) == expected
@@ -60,3 +62,4 @@ def test_apply_counts_what_was_filtered():
     f = ProductFilter(exclude_categories=("DNU",))
     kept, filtered = f.apply([product("DNU"), product("Women:Tops"), product("Beauty", price=0)])
     assert len(kept) == 1 and filtered == 2
+

@@ -150,6 +150,11 @@ def _source(name: str, value: Any) -> SourceConfig:
     market_path = options.get("market_path")
     if market_path is not None and (not isinstance(market_path, str) or not _MARKET_PATH.match(market_path)):
         raise ConfigError(f"source '{name}': market_path must look like /en-pt")
+    paths = options.get("include_paths", [])
+    if not isinstance(paths, list) or not all(isinstance(x, str) and x.startswith("/") for x in paths):
+        raise ConfigError(f"source '{name}': include_paths must be a list of paths like /p/sports-clothing/")
+    if value.get("type") == "myprotein" and not paths:
+        raise ConfigError(f"source '{name}': include_paths is required (otherwise supplements come in too)")
     for key in ("include_categories", "exclude_categories"):
         names = options.get(key, [])
         if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):

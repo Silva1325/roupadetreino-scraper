@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from .models import ScrapedProduct
 
 # Word boundaries keep "women" from also matching "men".
-_WOMEN = re.compile(r"\b(women|woman|womens|women's|female|ladies|mulher|mulheres|senhora)\b", re.I)
-_MEN = re.compile(r"\b(men|man|mens|men's|male|homem|homens|senhor)\b", re.I)
+_WOMEN = re.compile(r"\b(women|woman|womens|women's|female|ladies|mulher|mulheres|senhora|feminina|feminino|femininas|femininos)\b", re.I)
+_MEN = re.compile(r"\b(men|man|mens|men's|male|homem|homens|senhor|masculina|masculino|masculinas|masculinos)\b", re.I)
 _UNISEX = re.compile(r"\b(unisex|unissexo)\b", re.I)
 
 

@@ -75,6 +75,22 @@ sources:
       - "Internal"               # sacos de oferta, pontos de recompensa, calendários
       - "DNU"                    # produtos falsos internos ("Dummy Product")
 
+  myprotein:
+    type: myprotein
+    enabled: true
+    base_url: https://www.myprotein.pt
+    currency: EUR                # cada página diz a moeda de cada tamanho; outra moeda = nada gravado
+    # Lê o sitemap de produtos e abre uma página por produto (cada cor é uma página).
+    # São ~1100 páginas: cerca de 2 horas ao ritmo do bloco http acima.
+    # include_paths: só entram produtos cujo endereço comece por um destes caminhos
+    # (o resto do sitemap são suplementos, vitaminas e livros).
+    include_paths:
+      - /p/sports-clothing/
+      - /p/sports-tops/
+      - /p/sports-t-shirts/
+      - /p/sports-accessories/
+      - /p/protein-accessories/
+
   # Scrapers à medida ainda por escrever: precisam de inspeção dos sites.
   gasp:
     type: gasp
@@ -84,12 +100,6 @@ sources:
 
   prozis:
     type: prozis
-    enabled: false
+    enabled: false               # 13/12/2026: o robots.txt responde 403 a este scraper = não autorizado
     base_url: https://www.prozis.com/pt/pt
-    currency: EUR
-
-  myprotein:
-    type: myprotein
-    enabled: false
-    base_url: https://www.myprotein.pt
     currency: EUR

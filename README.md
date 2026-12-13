@@ -11,13 +11,14 @@ Recolha diária e cortês de preços de roupa de treino (mercado português), pa
 
 ## Marcas
 
-| Marca | Tipo | Estado (1ª recolha, 12/12/2026) |
+| Marca | Tipo | Estado |
 |---|---|---|
 | Alo Yoga | Shopify | ✅ funciona, com **preços PT em EUR** pela loja portuguesa (`market_path: /en-pt`) |
 | YoungLA | Shopify | ⛔ desativada: a loja responde 429 logo ao 1.º pedido (não é um limite de ritmo) |
 | Gymshark | Shopify | ⛔ desativada: 403, a loja recusa este acesso |
+| MyProtein | THG (plataforma própria) | ✅ myprotein.pt, preços PT em EUR: sitemap + dados schema.org de cada página (~1100 páginas, ~2 h por dia) |
 | GASP | não é Shopify | por fazer (scraper próprio) |
-| Prozis, MyProtein | plataformas próprias | por fazer (precisam de inspeção dos sites) |
+| Prozis | plataforma própria | ⛔ o `robots.txt` responde 403 a este scraper (13/12/2026), por isso não é recolhida |
 
 ## O que entra na base de dados
 
@@ -67,8 +68,9 @@ config.yaml ─► orquestrador ─► scrapers (só recolhem e normalizam)
                     └─► backup encriptado em backup.directory
 ```
 
-- **Cortesia** (`roupadetreino/http.py`): um pedido de cada vez, pausa mínima por site com variação aleatória, `robots.txt` respeitado, `Crawl-delay` respeitado. Novas tentativas para 5xx e erros de rede, com espera exponencial. Num 429 espera uma vez o que o site pede (`Retry-After`, em segundos ou como data) e, se o 429 voltar, deixa esse site em paz até à próxima recolha. Paragem imediata em 401/403. A verificação de certificados está sempre ligada.
+- **Cortesia** (`roupadetreino/http.py`): um pedido de cada vez, pausa mínima por site com variação aleatória, `robots.txt` respeitado com as regras `*` e `$` (o leitor do Python ignorava-as; ver `roupadetreino/robots.py`), `Crawl-delay` respeitado. Novas tentativas para 5xx e erros de rede, com espera exponencial. Num 429 espera uma vez o que o site pede (`Retry-After`, em segundos ou como data) e, se o 429 voltar, deixa esse site em paz até à próxima recolha. Paragem imediata em 401/403. A verificação de certificados está sempre ligada.
 - **Moeda confirmada** (`roupadetreino/sources/shopify.py`): a lista `/products.json` não diz a moeda. Por isso, no fim de cada recolha, o scraper abre a página de um produto, que diz a moeda (`price_currency`), e confirma que é a do config e que o preço é igual ao da lista. Se não bater certo, essa loja não é gravada nesse dia: dados com a moeda errada são piores do que dados em falta.
+- **MyProtein** (`roupadetreino/sources/myprotein.py`): lê o sitemap de produtos e fica só com os caminhos de `include_paths` (roupa e acessórios, não suplementos). Cada página traz os dados schema.org (JSON-LD) que as lojas publicam para os motores de busca: cada tamanho com SKU, preço, preço riscado, moeda e stock. Cada cor é uma página própria. Uma página que falhe é saltada. Se falharem mais de 5% (mínimo 10), nada é gravado nesse dia, para não marcar como inativos produtos que só não foram lidos.
 - **Sem duplicados** (`roupadetreino/db.py`): o produto é identificado por `(loja, ID da loja)`. Um produto que reaparece atualiza a sua linha. Há no máximo uma observação por variante por dia. Produtos que desaparecem ficam `is_active = 0`, nunca são apagados.
 - **Âncora** (`roupadetreino/anchor.py`): faz o mesmo que `ots stamp`. Calcula o SHA-256 do ficheiro `.seal` e junta-lhe um nonce aleatório. Envia **só esse hash** (nunca os dados) aos 4 calendários públicos OpenTimestamps, precisa de pelo menos 2 respostas e grava a prova `.seal.ots`. A prova fica "pendente" até o hash entrar num bloco Bitcoin, umas horas depois.
 - **Selos** (`roupadetreino/seal.py`): os dados do dia são serializados de forma canónica (mesmos dados → mesmos bytes) e o hash inclui o hash do selo anterior. Repetir um dia já selado cria uma nova versão, só se os dados mudaram, e nunca reescreve a anterior. `verify` deteta snapshots alterados, cadeia quebrada, preços alterados na base de dados, dias com preços mas sem selo, e provas `.ots` que não pertencem ao seu selo.

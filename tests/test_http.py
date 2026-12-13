@@ -9,10 +9,13 @@ from roupadetreino.http import BlockedError, FetchError, PoliteClient
 
 
 class FakeResponse:
-    def __init__(self, status_code=200, body="", headers=None):
+    def __init__(self, status_code=200, body="", headers=None, url="https://shop.example.com/", encoding=None):
         self.status_code = status_code
         self.text = body if isinstance(body, str) else json.dumps(body)
+        self.content = self.text.encode(encoding or "utf-8")
+        self.encoding = encoding
         self.headers = headers or {}
+        self.url = url
 
     def json(self, **kwargs):
         return json.loads(self.text, **kwargs)
@@ -208,3 +211,33 @@ def test_crawl_delay_above_the_limit_stops_the_site():
     with pytest.raises(BlockedError, match="Crawl-delay|between requests"):
         c.get("https://shop.example.com/a")
     assert session.urls == ["https://shop.example.com/robots.txt"]
+
+
+def test_robots_txt_wildcard_rules_are_respected():
+    # Python's own robots parser ignores "*", so this used to be allowed.
+    robots = FakeResponse(body="User-agent: *\nDisallow: /*buy=*\n")
+    c, session, _ = client([robots, FakeResponse(body={})], robots=True)
+    with pytest.raises(BlockedError, match="robots.txt"):
+        c.get("https://shop.example.com/p/hoodie/1/?buy=1")
+    c.get("https://shop.example.com/p/hoodie/1/")
+    assert session.urls[-1] == "https://shop.example.com/p/hoodie/1/"
+
+
+# -- text pages -----------------------------------------------------------------
+
+def test_get_text_reads_utf8_when_no_charset_is_declared():
+    page = FakeResponse(body="Plástico", headers={"Content-Type": "text/html"},
+                        url="https://shop.example.com/p/final/")
+    page.encoding = "ISO-8859-1"     # what requests guesses for text/html without a charset
+    c, _, _ = client([page])
+    text, final_url = c.get_text("https://shop.example.com/p/1")
+    assert text == "Plástico"
+    assert final_url == "https://shop.example.com/p/final/"
+
+
+def test_get_text_uses_the_declared_charset():
+    page = FakeResponse(body="Plástico", headers={"Content-Type": "text/html; charset=ISO-8859-1"},
+                        encoding="ISO-8859-1")
+    c, _, _ = client([page])
+    assert c.get_text("https://shop.example.com/p/1")[0] == "Plástico"
+
