@@ -91,12 +91,27 @@ sources:
       - /p/sports-accessories/
       - /p/protein-accessories/
 
-  # Scrapers à medida ainda por escrever: precisam de inspeção dos sites.
   gasp:
     type: gasp
-    enabled: false               # não é Shopify (/products.json deu 404)
+    enabled: true
     base_url: https://www.gaspofficial.com
-    currency: EUR
+    currency: EUR                # a loja escolhe o mercado pelo IP: a partir de Portugal, EUR
+    # Centra + Next.js. Os tamanhos e o stock NÃO vêm no HTML: o JavaScript da página
+    # pede-os à API da Centra depois de carregar. Por isso cada página é aberta num
+    # browser sem janela (Playwright + Chromium) e lê-se a resposta dessa API.
+    # ~860 páginas (uma por cor): pouco menos de 2 horas ao ritmo do bloco http acima.
+    api_host: sfgroup.centra.com # o único outro site a que a página pode falar; o resto é bloqueado
+    # A GASP só vende roupa de homem. Sem indicação no nome, a roupa fica "men";
+    # os acessórios (cintos, straps, bonés) ficam unissexo. Vale a primeira regra que
+    # bater certo com a categoria principal; se nenhuma bater (ex. "Sale:Tees"), a
+    # primeira que bater com outra categoria do produto (a t-shirt também está em "Apparel").
+    gender_by_category:
+      Accessories: unisex
+      Apparel: men
+    exclude_categories:
+      - "Accessories:Patches"    # emblemas e bandeiras: não são roupa nem equipamento
+
+  # Scrapers à medida ainda por escrever: precisam de inspeção dos sites.
 
   prozis:
     type: prozis

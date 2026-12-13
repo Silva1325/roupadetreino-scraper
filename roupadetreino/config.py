@@ -13,6 +13,8 @@ import yaml
 MIN_DELAY_FLOOR_SECONDS = 1.0
 _CURRENCY = re.compile(r"^[A-Z]{3}$")
 _MARKET_PATH = re.compile(r"^/[A-Za-z0-9-]+$")
+_HOST = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+GENDERS = ("women", "men", "unisex")
 
 
 class ConfigError(Exception):
@@ -159,6 +161,16 @@ def _source(name: str, value: Any) -> SourceConfig:
         names = options.get(key, [])
         if not isinstance(names, list) or not all(isinstance(n, str) and n.strip() for n in names):
             raise ConfigError(f"source '{name}': {key} must be a list of category names")
+    if value.get("type") == "gasp":
+        api_host = options.get("api_host")
+        if not isinstance(api_host, str) or not _HOST.match(api_host):
+            raise ConfigError(f"source '{name}': api_host is required, a host name like sfgroup.centra.com")
+    genders = options.get("gender_by_category", {})
+    if not isinstance(genders, dict) or not all(
+        isinstance(k, str) and k.strip() and v in GENDERS for k, v in genders.items()
+    ):
+        raise ConfigError(f"source '{name}': gender_by_category must map category names to "
+                          f"{', '.join(GENDERS)}")
     enabled = value.get("enabled", True)
     if not isinstance(enabled, bool):
         raise ConfigError(f"source '{name}': enabled must be true or false")

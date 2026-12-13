@@ -9,20 +9,31 @@ from dataclasses import dataclass
 from .models import ScrapedProduct
 
 # Word boundaries keep "women" from also matching "men".
-_WOMEN = re.compile(r"\b(women|woman|womens|women's|female|ladies|mulher|mulheres|senhora|feminina|feminino|femininas|femininos)\b", re.I)
+_WOMEN = re.compile(r"\b(bra|bras|sports bra|women|woman|womens|women's|female|ladies|mulher|mulheres|senhora|feminina|feminino|femininas|femininos)\b", re.I)
 _MEN = re.compile(r"\b(men|man|mens|men's|male|homem|homens|senhor|masculina|masculino|masculinas|masculinos)\b", re.I)
 _UNISEX = re.compile(r"\b(unisex|unissexo)\b", re.I)
 
 
-def infer_gender(category: str | None, tags: Iterable[str] = (), name: str | None = None) -> str:
+def infer_gender(category: str | None, tags: Iterable[str] = (), name: str | None = None,
+                 default: str = "unisex") -> str:
     """Women, men or unisex, from the first source that gives a clear signal.
 
     The store's category is trusted first, then its tags, then the product
-    name. No signal at all (e.g. a cap or a water bottle) means unisex.
+    name. No signal at all (e.g. a cap or a water bottle) means `default`:
+    unisex, unless the store only sells for one sex (see gender_by_category).
     """
     for text in (category or "", " ".join(tags), name or ""):
         gender = _signal(text)
         if gender:
+            return gender
+    return default
+
+
+def default_gender(category: str | None, rules: Iterable[tuple[str, str]]) -> str:
+    """The gender of the first rule whose category prefix matches (ignoring case), else unisex."""
+    category = (category or "").lower()
+    for prefix, gender in rules:
+        if category.startswith(prefix.lower()):
             return gender
     return "unisex"
 

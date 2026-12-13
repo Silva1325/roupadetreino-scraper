@@ -3,3 +3,4 @@ PyYAML>=6.0.3
 cryptography>=46
 tzdata>=2025.2
 opentimestamps>=0.4.5
+playwright>=1.55          # browser for GASP; then: python -m playwright install chromium

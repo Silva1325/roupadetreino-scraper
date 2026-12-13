@@ -1,0 +1,30 @@
+{
+ "product": {
+  "product": "90001",
+  "name": "Training tee",
+  "uri": "training-tee-black",
+  "sku": "990000001",
+  "brandName": "GASP",
+  "variantName": "Black",
+  "category": "32",
+  "price": "34.90 EUR",
+  "priceAsNumber": 34.9,
+  "priceBeforeDiscount": "49.90 EUR",
+  "priceBeforeDiscountAsNumber": 49.9,
+  "discountPercent": 30,
+  "showAsOnSale": true,
+  "available": true,
+  "items": [
+   {"sizeId": "159", "item": "90001-1001", "ean": "0000000000017", "name": "S", "sku": "990000001001", "stock": "no"},
+   {"sizeId": "160", "item": "90001-1002", "ean": "0000000000024", "name": "M", "sku": "990000001002", "stock": "yes"},
+   {"sizeId": "161", "item": "90001-1003", "ean": "0000000000031", "name": "L", "sku": "990000001003", "stock": "yes"}
+  ],
+  "categoryName": ["Apparel", "T-shirts"],
+  "categoryUri": "apparel/t-shirts",
+  "media": {
+   "mini": ["https://cdn.example.com/images/90001_1-mini.jpg", "https://cdn.example.com/images/90001_2-mini.jpg"],
+   "standard": ["https://cdn.example.com/images/90001_1.jpg", "https://cdn.example.com/images/90001_2.jpg", "https://cdn.example.com/images/90001_1.jpg"]
+  },
+  "relation": "variant"
+ }
+}

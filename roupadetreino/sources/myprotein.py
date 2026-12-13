@@ -156,6 +156,11 @@ class _Crawl:
 
 # -- sitemaps -------------------------------------------------------------
 
+def read_sitemap(client: PoliteClient, url: str) -> list[str]:
+    """Every <loc> in one sitemap (plain or gzipped), size-capped."""
+    return _locs(_read_xml(client, url))
+
+
 def _read_xml(client: PoliteClient, url: str) -> str:
     body = client.get(url).content
     if body[:2] == b"\x1f\x8b":

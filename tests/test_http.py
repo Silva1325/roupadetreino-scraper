@@ -241,3 +241,16 @@ def test_get_text_uses_the_declared_charset():
     c, _, _ = client([page])
     assert c.get_text("https://shop.example.com/p/1")[0] == "Plástico"
 
+
+def test_browser_hooks_share_the_pace_and_the_stop_list():
+    c, session, t = client([FakeResponse(body={})])
+    host = c.check("https://shop.example.com/p/1")
+    assert host == "shop.example.com"
+    c.wait_turn(host)                      # first visit: no wait
+    c.mark_request(host)
+    c.get("https://shop.example.com/a")    # a plain request right after a browser page waits its turn
+    assert t.sleeps == [5]
+    raise_me = c.refuse(host, "403 from the browser")
+    assert isinstance(raise_me, BlockedError)
+    with pytest.raises(BlockedError, match="no more requests"):
+        c.check("https://shop.example.com/p/2")

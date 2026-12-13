@@ -69,6 +69,14 @@ class PoliteClient:
     # -- public API -------------------------------------------------------
 
     def get(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
+        self.check(url)
+        return self._get_with_retries(url, params)
+
+    # Hooks for the headless browser (browser.py), so a page it loads follows
+    # the same rules as a plain request: same robots.txt, pace and stop list.
+
+    def check(self, url: str) -> str:
+        """Raise BlockedError if `url` may not be requested now; return its host."""
         host = urlsplit(url).netloc
         if host in self._stopped:
             raise BlockedError(f"{host}: no more requests this run ({self._stopped[host]})")
@@ -77,7 +85,19 @@ class PoliteClient:
         crawl_delay = self._crawl_delay.get(host, 0.0)
         if crawl_delay > self.settings.max_backoff_seconds:
             raise self._stop(host, f"robots.txt asks for {crawl_delay:.0f}s between requests, above the limit")
-        return self._get_with_retries(url, params)
+        return host
+
+    def wait_turn(self, host: str) -> None:
+        """Wait the pause this site is owed since the last request to it."""
+        self._wait_turn(host)
+
+    def mark_request(self, host: str) -> None:
+        """Record that a request to `host` was just made (starts its pause)."""
+        self._last_request[host] = self._clock()
+
+    def refuse(self, host: str, reason: str) -> BlockedError:
+        """Stop `host` for the rest of the run; returns the error to raise."""
+        return self._stop(host, reason)
 
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         response = self.get(url, params)

@@ -8,6 +8,7 @@ from ..classify import ProductFilter
 from ..config import ConfigError, SourceConfig
 from ..http import PoliteClient
 from ..models import FetchResult
+from .gasp import GaspScraper
 from .myprotein import MyProteinScraper
 from .shopify import ShopifyScraper
 
@@ -38,6 +39,15 @@ def build_scrapers(sources: tuple[SourceConfig, ...]) -> list[Scraper]:
                 base_url=cfg.options["base_url"],
                 currency=cfg.options["currency"],
                 include_paths=cfg.options.get("include_paths", ()),
+            ))
+        elif cfg.type == "gasp":
+            scrapers.append(GaspScraper(
+                source=cfg.name,
+                base_url=cfg.options["base_url"],
+                currency=cfg.options["currency"],
+                api_host=cfg.options["api_host"],
+                include_paths=cfg.options.get("include_paths") or ("/p/",),
+                gender_by_category=tuple(cfg.options.get("gender_by_category", {}).items()),
             ))
         else:
             raise ConfigError(

@@ -13,7 +13,7 @@ def test_project_config_is_valid():
     assert config.timezone == "Europe/Lisbon"
     assert config.database_path.is_absolute()
     scrapers = build_scrapers(config.sources)
-    assert {s.source for s in scrapers} == {"aloyoga", "myprotein"}
+    assert {s.source for s in scrapers} == {"aloyoga", "myprotein", "gasp"}
     alo = build_filters(config.sources)["aloyoga"]
     assert "Internal" in alo.exclude_categories and alo.skip_zero_price
     alo_scraper = next(s for s in scrapers if s.source == "aloyoga")
@@ -22,6 +22,9 @@ def test_project_config_is_valid():
     mp = next(s for s in scrapers if s.source == "myprotein")
     assert "/p/sports-clothing/" in mp.include_paths
     assert not any("nutrition" in path for path in mp.include_paths)
+    gasp = next(s for s in scrapers if s.source == "gasp")
+    assert gasp.api_host == "sfgroup.centra.com" and gasp.include_paths == ("/p/",)
+    assert ("Apparel", "men") in gasp.gender_rules
 
 
 @pytest.mark.parametrize("market_path", ["en-pt", "/en-pt/", "/en pt", 351])
@@ -101,3 +104,17 @@ def test_include_paths_must_be_a_list_of_paths(tmp_path, paths):
     with pytest.raises(ConfigError, match="include_paths must be"):
         load_config(write(tmp_path, text))
 
+
+def test_gasp_needs_an_api_host(tmp_path):
+    with pytest.raises(ConfigError, match="api_host is required"):
+        load_config(write(tmp_path, cfg(type="gasp")))
+    text = cfg(type="gasp").replace("currency: EUR}", 'currency: EUR, api_host: "https://x.com/api"}')
+    with pytest.raises(ConfigError, match="api_host is required"):
+        load_config(write(tmp_path, text))
+
+
+@pytest.mark.parametrize("rules", ["{Apparel: male}", "[Apparel]", '{"": men}'])
+def test_gender_by_category_must_map_names_to_a_gender(tmp_path, rules):
+    text = cfg().replace("currency: EUR}", f"currency: EUR, gender_by_category: {rules}}}")
+    with pytest.raises(ConfigError, match="gender_by_category"):
+        load_config(write(tmp_path, text))

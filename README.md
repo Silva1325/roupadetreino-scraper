@@ -17,7 +17,7 @@ Recolha diária e cortês de preços de roupa de treino (mercado português), pa
 | YoungLA | Shopify | ⛔ desativada: a loja responde 429 logo ao 1.º pedido (não é um limite de ritmo) |
 | Gymshark | Shopify | ⛔ desativada: 403, a loja recusa este acesso |
 | MyProtein | THG (plataforma própria) | ✅ myprotein.pt, preços PT em EUR: sitemap + dados schema.org de cada página (~1100 páginas, ~2 h por dia) |
-| GASP | não é Shopify | por fazer (scraper próprio) |
+| GASP | Centra + Next.js | ✅ preços PT em EUR, com **browser sem janela (Playwright)**: os tamanhos e o stock só aparecem depois de o JavaScript correr (~860 páginas, ~2 h por dia) |
 | Prozis | plataforma própria | ⛔ o `robots.txt` responde 403 a este scraper (13/12/2026), por isso não é recolhida |
 
 ## O que entra na base de dados
@@ -33,7 +33,10 @@ O sexo (`women`, `men`, `unisex`) é deduzido da categoria da loja, depois das e
 ```powershell
 py -3.14 -m venv .venv
 .venv\Scripts\python -m pip install -r requirements-dev.txt
+.venv\Scripts\python -m playwright install chromium
 ```
+
+O último comando descarrega o Chromium que o Playwright usa (só é preciso para a GASP).
 
 Chaves dos backups (uma vez). Depois **tira a chave privada desta máquina** (gestor de passwords, pen USB):
 
@@ -71,6 +74,8 @@ config.yaml ─► orquestrador ─► scrapers (só recolhem e normalizam)
 - **Cortesia** (`roupadetreino/http.py`): um pedido de cada vez, pausa mínima por site com variação aleatória, `robots.txt` respeitado com as regras `*` e `$` (o leitor do Python ignorava-as; ver `roupadetreino/robots.py`), `Crawl-delay` respeitado. Novas tentativas para 5xx e erros de rede, com espera exponencial. Num 429 espera uma vez o que o site pede (`Retry-After`, em segundos ou como data) e, se o 429 voltar, deixa esse site em paz até à próxima recolha. Paragem imediata em 401/403. A verificação de certificados está sempre ligada.
 - **Moeda confirmada** (`roupadetreino/sources/shopify.py`): a lista `/products.json` não diz a moeda. Por isso, no fim de cada recolha, o scraper abre a página de um produto, que diz a moeda (`price_currency`), e confirma que é a do config e que o preço é igual ao da lista. Se não bater certo, essa loja não é gravada nesse dia: dados com a moeda errada são piores do que dados em falta.
 - **MyProtein** (`roupadetreino/sources/myprotein.py`): lê o sitemap de produtos e fica só com os caminhos de `include_paths` (roupa e acessórios, não suplementos). Cada página traz os dados schema.org (JSON-LD) que as lojas publicam para os motores de busca: cada tamanho com SKU, preço, preço riscado, moeda e stock. Cada cor é uma página própria. Uma página que falhe é saltada. Se falharem mais de 5% (mínimo 10), nada é gravado nesse dia, para não marcar como inativos produtos que só não foram lidos.
+- **GASP** (`roupadetreino/sources/gasp.py` + `roupadetreino/browser.py`): o HTML que o servidor envia traz o nome e as imagens, mas **não os tamanhos nem o stock**. Esses só aparecem depois de o JavaScript da página pedir à API da Centra (`.../checkout-api.../products/<id>`). Por isso cada página de produto (do `sitemap.xml`) é aberta num Chromium sem janela, e lê-se a resposta dessa API. O ID do produto nos dados da própria página (`__NEXT_DATA__`) diz qual resposta lhe pertence. O browser segue as mesmas regras do cliente HTTP, através dele: mesmo user-agent, `robots.txt` (também para o que a página carrega), pausa entre páginas e paragem em 401/403/429. A página só pode falar com a loja e com `api_host`. Imagens, tipos de letra, CSS e rastreadores nunca são descarregados. Páginas que já não existem (404) são saltadas sem contar como falha. A loja escolhe o mercado pelo IP: a partir de Portugal os preços vêm em EUR; noutra moeda nada é gravado.
+- **Sexo por loja** (`gender_by_category` no `config.yaml`): para lojas que só vendem para um sexo. A GASP faz quase só roupa de homem, por isso a categoria `Apparel` fica `men` e os acessórios ficam unissexo, a não ser que o nome diga outra coisa (ex. "Strappy Bra" fica `women`: "bra" conta como sinal de mulher).
 - **Sem duplicados** (`roupadetreino/db.py`): o produto é identificado por `(loja, ID da loja)`. Um produto que reaparece atualiza a sua linha. Há no máximo uma observação por variante por dia. Produtos que desaparecem ficam `is_active = 0`, nunca são apagados.
 - **Âncora** (`roupadetreino/anchor.py`): faz o mesmo que `ots stamp`. Calcula o SHA-256 do ficheiro `.seal` e junta-lhe um nonce aleatório. Envia **só esse hash** (nunca os dados) aos 4 calendários públicos OpenTimestamps, precisa de pelo menos 2 respostas e grava a prova `.seal.ots`. A prova fica "pendente" até o hash entrar num bloco Bitcoin, umas horas depois.
 - **Selos** (`roupadetreino/seal.py`): os dados do dia são serializados de forma canónica (mesmos dados → mesmos bytes) e o hash inclui o hash do selo anterior. Repetir um dia já selado cria uma nova versão, só se os dados mudaram, e nunca reescreve a anterior. `verify` deteta snapshots alterados, cadeia quebrada, preços alterados na base de dados, dias com preços mas sem selo, e provas `.ots` que não pertencem ao seu selo.
@@ -82,4 +87,4 @@ config.yaml ─► orquestrador ─► scrapers (só recolhem e normalizam)
 .venv\Scripts\python -m pytest
 ```
 
-Os testes usam dados de exemplo inventados e nunca fazem pedidos aos sites reais.
+Os testes usam dados de exemplo inventados e nunca fazem pedidos aos sites reais. Também não abrem nenhum browser: o Playwright só é preciso para a recolha da GASP.

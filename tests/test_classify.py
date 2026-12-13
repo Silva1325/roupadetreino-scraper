@@ -1,6 +1,6 @@
 import pytest
 
-from roupadetreino.classify import ProductFilter, infer_gender
+from roupadetreino.classify import ProductFilter, default_gender, infer_gender
 from roupadetreino.models import ScrapedVariant
 from tests.conftest import make_product
 
@@ -63,3 +63,16 @@ def test_apply_counts_what_was_filtered():
     kept, filtered = f.apply([product("DNU"), product("Women:Tops"), product("Beauty", price=0)])
     assert len(kept) == 1 and filtered == 2
 
+
+def test_default_gender_by_category_prefix():
+    rules = (("Apparel", "men"),)
+    assert default_gender("apparel:T-shirts", rules) == "men"
+    assert default_gender("Accessories:Belts", rules) == "unisex"
+    assert default_gender(None, rules) == "unisex"
+    # a clear signal in the name still wins over the store default
+    assert infer_gender("Apparel", (), "Women's tank", default="men") == "women"
+
+
+def test_a_bra_is_womens_even_in_a_mens_category():
+    assert infer_gender("Apparel:Tank Tops", (), "Gasp Strappy Bra", default="men") == "women"
+    assert infer_gender(None, (), "Brave tee") == "unisex"
