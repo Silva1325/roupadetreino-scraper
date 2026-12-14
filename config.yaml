@@ -50,12 +50,17 @@ backup:
 # internos/teste e suplementos.
 sources:
   youngla:
-    type: shopify
+    type: shopify_pages          # lê uma página por produto, não o /products.json (ver abaixo)
     enabled: true
     base_url: https://eu.youngla.com   # loja europeia; a www (EUA) bloqueia com 429
-    currency: EUR                # testado a 13/12/2026: a página do produto diz EUR
-    # A www.youngla.com (EUA) responde sempre 429 ao /products.json (Cloudflare, Retry-After
-    # fixo de 60). A loja EU (eu.youngla.com) responde 200 e dá os preços PT em EUR.
+    currency: EUR                # cada página diz a moeda; outra moeda = nada gravado
+    # O /products.json responde 429 (Cloudflare, Retry-After fixo de 60), tanto na www
+    # (EUA) como na eu, por isso o scraper 'shopify' normal não serve. Mas as páginas de
+    # produto abrem (200) e o robots.txt diz que o HTML de produtos é rastreável. O scraper
+    # 'shopify_pages' lê o sitemap e abre uma página por produto (cada cor é uma página):
+    # ~928 páginas, à pausa normal do bloco http (5s + 0-3s). Lê as variantes do JSON do
+    # tema da página (preço, "antes", stock, tamanhos e cores) e a moeda do JSON-LD.
+    # As cópias por idioma (/de/...) do sitemap ficam de fora.
 
   gymshark:
     type: gymshark

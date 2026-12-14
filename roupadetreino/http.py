@@ -46,6 +46,15 @@ class BlockedError(FetchError):
     """The site refused access (401/403 or robots.txt). Stop that source."""
 
 
+class GoneError(FetchError):
+    """The page answered 404/410: it no longer exists (e.g. a stale sitemap entry).
+
+    A FetchError, so scrapers that do not care count it as an ordinary failure;
+    sitemap-based scrapers can catch it on its own and treat it as "gone"
+    instead, so a removed product does not count against the failure budget.
+    """
+
+
 class CancelledError(FetchError):
     """The run was cancelled (e.g. Ctrl+C) while this client was working."""
 
@@ -232,6 +241,8 @@ class PoliteClient:
                 continue
             if not raise_for_status and status < 500:
                 return response
+            if status in (404, 410):
+                raise GoneError(f"{url} answered HTTP {status}")
             raise FetchError(f"{url} answered HTTP {status}")
         raise FetchError(f"giving up on {url}")  # pragma: no cover (loop always returns/raises)
 

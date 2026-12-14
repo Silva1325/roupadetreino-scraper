@@ -12,6 +12,7 @@ from .gasp import GaspScraper
 from .gymshark import GymsharkScraper
 from .myprotein import MyProteinScraper
 from .shopify import ShopifyScraper
+from .shopify_pages import ShopifyPagesScraper
 
 
 class Scraper(Protocol):
@@ -33,6 +34,12 @@ def build_scrapers(sources: tuple[SourceConfig, ...]) -> list[Scraper]:
                 base_url=cfg.options["base_url"],
                 currency=cfg.options["currency"],
                 market_path=cfg.options.get("market_path"),
+            ))
+        elif cfg.type == "shopify_pages":
+            scrapers.append(ShopifyPagesScraper(
+                source=cfg.name,
+                base_url=cfg.options["base_url"],
+                currency=cfg.options["currency"],
             ))
         elif cfg.type == "myprotein":
             scrapers.append(MyProteinScraper(

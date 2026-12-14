@@ -27,6 +27,16 @@ def test_project_config_is_valid():
     gasp = next(s for s in scrapers if s.source == "gasp")
     assert gasp.api_host == "sfgroup.centra.com" and gasp.include_paths == ("/p/",)
     assert ("Apparel", "men") in gasp.gender_rules
+    youngla = next(s for s in scrapers if s.source == "youngla")
+    assert type(youngla).__name__ == "ShopifyPagesScraper"
+    assert youngla.currency == "EUR" and youngla.base_url == "https://eu.youngla.com"
+
+
+def test_shopify_pages_type_is_accepted_and_built(tmp_path):
+    config = load_config(write(tmp_path, cfg(type="shopify_pages")))
+    (scraper,) = build_scrapers(config.sources)
+    assert type(scraper).__name__ == "ShopifyPagesScraper"
+    assert scraper.base_url == "https://shop.example.com" and scraper.currency == "EUR"
 
 
 @pytest.mark.parametrize("market_path", ["en-pt", "/en-pt/", "/en pt", 351])

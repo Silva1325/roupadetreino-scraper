@@ -5,9 +5,10 @@ from decimal import Decimal
 
 import pytest
 
-from roupadetreino.browser import PageGoneError, RenderedPage
+from roupadetreino.browser import PageGoneError, ProductNotFoundError, RenderedPage
 from roupadetreino.http import BlockedError, FetchError
-from roupadetreino.sources.gasp import API_PRODUCT, GaspScraper, page_product_id, parse_page, parse_product
+from roupadetreino.sources.gasp import (
+    API_PRODUCT, GaspScraper, NotForSaleError, page_product_id, parse_page, parse_product)
 
 from .conftest import FIXTURES
 
@@ -87,6 +88,13 @@ def test_a_was_price_equal_to_the_price_is_not_a_discount():
 def test_bad_product_data_is_an_error(changes, message):
     with pytest.raises(ValueError, match=message):
         parse_product(api(**changes)["product"], f"{BASE}/p/x", "gasp")
+
+
+def test_a_product_with_no_price_is_not_for_sale_here():
+    # Centra serves the page in every market but prices it only where the store sells.
+    raw = api(price=None, priceAsNumber=None)["product"]
+    with pytest.raises(NotForSaleError, match="not for sale"):
+        parse_product(raw, f"{BASE}/p/x", "gasp")
 
 
 def test_unknown_stock_value_is_an_error():
@@ -244,6 +252,26 @@ def test_prices_in_another_currency_save_nothing():
     browser = FakeBrowser({page_url(1): rendered("1", captured=[data])})
     with pytest.raises(FetchError, match="priced in USD"):
         scraper(browser).fetch(FakeClient([page_url(1)]))
+
+
+def test_products_not_sold_here_do_not_count_as_failures():
+    # Two signals, neither a scraping failure: the data call 404s (ProductNotFoundError),
+    # or it answers 200 with no price (NotForSaleError, raised while parsing).
+    pages = {page_url(n): rendered(str(n)) for n in range(30)}
+    pages[page_url(0)] = ProductNotFoundError("not sold in this market")
+    pages[page_url(1)] = rendered("1", captured=[api("1", price=None, priceAsNumber=None)])
+    result = scraper(FakeBrowser(pages)).fetch(FakeClient(list(pages)))
+
+    assert len(result.products) == 28
+    assert len(result.skipped) == 2 and all("not for sale" in s or "not sold" in s for s in result.skipped)
+
+
+def test_too_many_products_not_for_sale_save_nothing():
+    pages = {page_url(n): rendered(str(n)) for n in range(40)}
+    for n in range(9):                        # 9 of 40 = 22.5%, above the 20% guard
+        pages[page_url(n)] = ProductNotFoundError("not sold in this market")
+    with pytest.raises(FetchError, match="were not for sale"):
+        scraper(FakeBrowser(pages)).fetch(FakeClient(list(pages)))
 
 
 def test_empty_sitemap_is_an_error():

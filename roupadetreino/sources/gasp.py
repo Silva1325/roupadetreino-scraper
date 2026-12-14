@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-from ..browser import PageGoneError, PoliteBrowser, RenderedPage
+from ..browser import PageGoneError, PoliteBrowser, ProductNotFoundError, RenderedPage
 from ..classify import infer_gender
 from ..http import BlockedError, FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
@@ -42,6 +42,16 @@ SITEMAP_PATH = "/sitemap.xml"
 API_PRODUCT = re.compile(r"/checkout-api[^/]*/products/(\d+)$")
 _NEXT_DATA = re.compile(r"<script[^>]*id=[\"']__NEXT_DATA__[\"'][^>]*>(.*?)</script>", re.S | re.I)
 _PRICE_CURRENCY = re.compile(r"([A-Z]{3})\s*$")
+
+
+class NotForSaleError(FetchError):
+    """The store returned the product but with no price: not for sale here.
+
+    Centra serves the page in every market; for a product it does not sell in
+    this one, the API answers with an empty price. That is not a scraping
+    failure, so it does not count towards the failure budget (but too many of
+    them means the store has changed, which the fetch loop guards against).
+    """
 
 
 class Renderer(Protocol):
@@ -62,6 +72,7 @@ class GaspScraper:
         gender_by_category: Iterable[tuple[str, str]] = (),
         max_products: int = 3000,
         max_failure_ratio: float = 0.05,
+        max_unsold_ratio: float = 0.20,
         browser_factory: BrowserFactory = PoliteBrowser,
     ) -> None:
         self.source = source
@@ -73,6 +84,7 @@ class GaspScraper:
         self.gender_rules = tuple(gender_by_category)
         self.max_products = max_products
         self.max_failure_ratio = max_failure_ratio
+        self.max_unsold_ratio = max_unsold_ratio
         self.browser_factory = browser_factory
 
     def fetch(self, client: PoliteClient) -> FetchResult:
@@ -86,13 +98,19 @@ class GaspScraper:
 
         result = FetchResult()
         seen: set[str] = set()
-        attempted = failures = 0
+        attempted = failures = not_for_sale = 0
 
         def fail(note: str) -> None:
             nonlocal failures
             failures += 1
             result.skipped.append(note)
             log.warning("%s: skipped %s", self.source, note)
+
+        def unsold(note: str) -> None:
+            nonlocal not_for_sale
+            not_for_sale += 1
+            result.skipped.append(note)
+            log.info("%s: not for sale here, %s", self.source, note)
 
         with self.browser_factory(client, frozenset({self.host, self.api_host})) as browser:
             for number, url in enumerate(urls, start=1):
@@ -108,6 +126,8 @@ class GaspScraper:
                 except PageGoneError as exc:
                     result.skipped.append(f"{url}: gone ({exc})")   # stale sitemap entry, not a failure
                     attempted -= 1
+                except (ProductNotFoundError, NotForSaleError) as exc:
+                    unsold(f"{url}: {exc}")   # not sold in this market, not a scraping failure
                 except (FetchError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
                     fail(f"{url}: {exc}")
                 else:
@@ -124,10 +144,16 @@ class GaspScraper:
         if failures > allowed:
             raise FetchError(f"{self.source}: {failures} of {attempted} product pages failed "
                              f"(more than {allowed}); nothing saved")
+        unsold_allowed = int(attempted * self.max_unsold_ratio)
+        if not_for_sale > unsold_allowed:
+            raise FetchError(f"{self.source}: {not_for_sale} of {attempted} product pages were not for sale "
+                             f"here (more than {unsold_allowed}); the store has probably changed; nothing saved")
         wrong = sorted({v.currency for p in result.products for v in p.variants} - {self.currency})
         if wrong:
             raise FetchError(f"{self.source}: the store priced in {', '.join(wrong)}, "
                              f"config says {self.currency}; nothing saved")
+        log.info("%s: %d products, %d not for sale here, %d failures",
+                 self.source, len(result.products), not_for_sale, failures)
         return result
 
     def product_urls(self, client: PoliteClient) -> list[str]:
@@ -181,6 +207,8 @@ def parse_product(raw: dict[str, Any], page_url: str, source: str,
     category = ":".join(t for t in (_text(n) for n in names) if t) if isinstance(names, list) else ""
     category = category or None
 
+    if raw.get("price") is None and raw.get("priceAsNumber") is None:
+        raise NotForSaleError(f"product {external_id} has no price: not for sale in this market")
     currency = _currency(raw.get("price"), external_id)
     price = to_cents(_amount(raw.get("priceAsNumber"), external_id))
     compare_at = None

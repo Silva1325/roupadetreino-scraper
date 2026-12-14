@@ -37,6 +37,15 @@ class PageGoneError(FetchError):
     """The page answered 404/410: the product no longer exists."""
 
 
+class ProductNotFoundError(FetchError):
+    """A data call answered 404/410: the product is not sold in this market.
+
+    The page itself loaded (HTTP 200), but the call its JavaScript makes for
+    the product's prices and sizes answered "not found". The store serves the
+    page in every market but only the data for the markets it sells to.
+    """
+
+
 @dataclass(frozen=True)
 class RenderedPage:
     url: str                                   # final URL, after redirects
@@ -160,6 +169,7 @@ class PoliteBrowser:
         deadline = time.monotonic() + self.timeout_ms / 1000
         bodies: list[Any] = []
         read = 0
+        not_found_deadline: float | None = None
         while True:
             while read < len(self._responses):
                 response = self._responses[read]
@@ -167,6 +177,13 @@ class PoliteBrowser:
                 if response.status in (401, 403, 429):
                     api_host = urlsplit(response.url).netloc
                     raise self.client.refuse(api_host, f"{response.url} answered {response.status}: access refused")
+                if response.status in (404, 410):
+                    # The product's own data call said "not found": the store does not
+                    # sell it in this market. Allow a short grace for a late success
+                    # (a retry), then give up without waiting out the whole timeout.
+                    if not_found_deadline is None:
+                        not_found_deadline = time.monotonic() + 2
+                    continue
                 if not response.ok:
                     continue
                 try:
@@ -176,7 +193,10 @@ class PoliteBrowser:
                 bodies.append(self._json(text, response.url, url))
             if bodies:
                 return bodies
-            if time.monotonic() > deadline:
+            now = time.monotonic()
+            if not_found_deadline is not None and now > not_found_deadline:
+                raise ProductNotFoundError(f"{url}: the product's data call answered 404 (not sold in this market)")
+            if now > deadline:
                 raise FetchError(f"{url}: the page never loaded its product data")
             self._page.wait_for_timeout(200)     # lets Playwright deliver events meanwhile
 

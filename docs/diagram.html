@@ -126,7 +126,7 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 {
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const rows=[
- ['eu.youngla.com','Shopify','GET /products.json','250 products per request','shopify.py','minutes'],
+ ['eu.youngla.com','Shopify','sitemap → ~928 HTML pages','reads theme var Variants + JSON-LD','shopify_pages.py','~1¾ h'],
  ['aloyoga.com/en-pt','Shopify, PT market','GET /products.json','in EUR via /en-pt','shopify.py','minutes'],
  ['eu.gymshark.com','Next.js storefront','sitemap → ~2,150 HTML pages','reads __NEXT_DATA__','gymshark.py','~4½ h'],
  ['myprotein.pt','THG platform','sitemap → ~1,100 HTML pages','reads schema.org JSON-LD','myprotein.py','~2¼ h'],
