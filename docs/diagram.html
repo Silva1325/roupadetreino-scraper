@@ -61,7 +61,7 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 
 <!-- parallel zone -->
 <rect x="10" y="108" width="610" height="420" rx="12" fill="var(--zone)" stroke="var(--y)" stroke-width="2"/>
-<text x="24" y="126" font-size="13" font-weight="700">In parallel · each site still gets one request at a time, 5s + 0–3s pause, robots.txt, stop on 401/403/429</text>
+<text x="24" y="126" font-size="13" font-weight="700">In parallel · each site gets one request at a time, its own pause (2–5s + jitter), robots.txt, stop on 401/403/429</text>
 
 <g id="rows" font-size="13"></g>
 
@@ -112,13 +112,13 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 </g>
 </svg>
 </div>
-<figcaption>Only the fetching runs in parallel. A store whose prices are in the wrong currency, that returns nothing, or whose pages fail too often is saved as nothing that day, so its products are never wrongly marked inactive.</figcaption>
+<figcaption>Only the fetching runs in parallel. A store whose prices are in the wrong currency, that returns nothing, that is blocked (HTTP 429, as YoungLA was on the last run), or whose pages fail too often is saved as nothing that day, so its products are never wrongly marked inactive.</figcaption>
 </figure>
 
 <div class="figs">
-<div><b>5</b><span>stores scraped, Prozis left out</span></div>
-<div><b>~4,100</b><span>product pages a day</span></div>
-<div><b class="hi">~4–4½ h</b><span>per run, the time of the slowest store (Gymshark), down from ~8½–9 h one store after another</span></div>
+<div><b>5</b><span>stores enabled · Prozis left out, YoungLA blocked this run</span></div>
+<div><b>~8,600</b><span>products saved a day · 49,759 price points</span></div>
+<div><b class="hi">~2 h</b><span>last run, the slowest store sets the pace with 4 stores in parallel — far less than one after another</span></div>
 </div>
 </main>
 
@@ -126,11 +126,11 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 {
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const rows=[
- ['eu.youngla.com','Shopify','sitemap → ~928 HTML pages','reads theme var Variants + JSON-LD','shopify_pages.py','~1¾ h'],
- ['aloyoga.com/en-pt','Shopify, PT market','GET /products.json','in EUR via /en-pt','shopify.py','minutes'],
- ['eu.gymshark.com','Next.js storefront','sitemap → ~2,150 HTML pages','reads __NEXT_DATA__','gymshark.py','~4½ h'],
- ['myprotein.pt','THG platform','sitemap → ~1,100 HTML pages','reads schema.org JSON-LD','myprotein.py','~2¼ h'],
- ['gaspofficial.com','Centra + Next.js','Chromium renders ~860 pages','reads the Centra API answer','gasp.py + browser.py','~2 h']
+ ['eu.youngla.com','Shopify','sitemap → product pages','reads theme var Variants + JSON-LD','shopify_pages.py','blocked 429'],
+ ['aloyoga.com/en-pt','Shopify, PT market','GET /products.json · 3,952','in EUR via /en-pt','shopify.py','minutes'],
+ ['eu.gymshark.com','Next.js storefront','sitemap → 2,152 pages','reads __NEXT_DATA__','gymshark.py','≈1½–2 h'],
+ ['myprotein.pt','THG platform','sitemap → 1,717 pages','reads schema.org JSON-LD','myprotein.py','≈1 h'],
+ ['gaspofficial.com','Centra + Next.js','Chromium renders 800 pages','reads the Centra API answer','gasp.py + browser.py','≈1¼ h']
 ];
 const y0=140,h=64,gap=12;
 document.getElementById('rows').innerHTML=rows.map((r,i)=>{
