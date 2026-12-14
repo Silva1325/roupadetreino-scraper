@@ -175,6 +175,14 @@ def _source(name: str, value: Any) -> SourceConfig:
     ):
         raise ConfigError(f"source '{name}': gender_by_category must map category names to "
                           f"{', '.join(GENDERS)}")
+    for key in ("min_delay_seconds", "jitter_seconds"):
+        if key in options and (isinstance(options[key], bool) or not isinstance(options[key], (int, float))):
+            raise ConfigError(f"source '{name}': {key} must be a number of seconds")
+    if options.get("min_delay_seconds", MIN_DELAY_FLOOR_SECONDS) < MIN_DELAY_FLOOR_SECONDS:
+        raise ConfigError(f"source '{name}': min_delay_seconds must be at least "
+                          f"{MIN_DELAY_FLOOR_SECONDS} (politeness floor)")
+    if options.get("jitter_seconds", 0) < 0:
+        raise ConfigError(f"source '{name}': jitter_seconds must be >= 0")
     enabled = value.get("enabled", True)
     if not isinstance(enabled, bool):
         raise ConfigError(f"source '{name}': enabled must be true or false")

@@ -56,8 +56,12 @@ def run_collection(
     now: Callable[[], str] = utc_now,
     filters: dict[str, ProductFilter] | None = None,
     max_workers: int | None = None,
+    paces: dict[str, dict[str, float]] | None = None,
 ) -> RunResult:
+    """`paces`: a store's own pause between requests ({source: {"min_delay_seconds": .., "jitter_seconds": ..}}),
+    in place of the client's."""
     filters = filters or {}
+    paces = paces or {}
     with conn:
         run_id = conn.execute(
             "INSERT INTO runs (run_date, started_at, status) VALUES (?, ?, 'running')",
@@ -66,7 +70,7 @@ def run_collection(
 
     details: dict[str, dict] = {}
     try:
-        status = _collect(conn, scrapers, client, day, run_id, filters, details, max_workers)
+        status = _collect(conn, scrapers, client, day, run_id, filters, details, max_workers, paces)
     except BaseException:
         # Ctrl+C or an unexpected crash: record it instead of leaving the run "running".
         details["_interrupted"] = {"status": "failed", "error": "run interrupted"}
@@ -93,12 +97,13 @@ def _collect(
     filters: dict[str, ProductFilter],
     details: dict[str, dict],
     max_workers: int | None = None,
+    paces: dict[str, dict[str, float]] | None = None,
 ) -> str:
     """Run every scraper, filling `details`; returns the run status."""
     workers = max(1, min(len(scrapers), max_workers or len(scrapers)))
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scraper")
     try:
-        futures = {pool.submit(_fetch, scraper, _client_for(client, workers)): scraper
+        futures = {pool.submit(_fetch, scraper, _client_for(client, workers, (paces or {}).get(scraper.source))): scraper
                    for scraper in scrapers}
         for future in as_completed(futures):
             _store(conn, futures[future], future, day, run_id, filters, details)
@@ -117,11 +122,13 @@ def _collect(
     return "failed" if ok == 0 else "partial"
 
 
-def _client_for(client: PoliteClient | None, workers: int) -> PoliteClient | None:
-    """Each thread gets its own client (requests.Session is not thread-safe)."""
-    if client is None or workers == 1:
+def _client_for(client: PoliteClient | None, workers: int,
+                pace: dict[str, float] | None = None) -> PoliteClient | None:
+    """Each thread gets its own client (requests.Session is not thread-safe),
+    with the store's own pause if it has one."""
+    if client is None or (workers == 1 and not pace):
         return client
-    return client.fork()
+    return client.fork(**(pace or {}))
 
 
 def _fetch(scraper: Scraper, client: PoliteClient | None) -> FetchResult:

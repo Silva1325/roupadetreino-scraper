@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import email.utils
 import logging
+import dataclasses
 import random
 import threading
 import time
@@ -79,10 +80,14 @@ class PoliteClient:
 
     # -- public API -------------------------------------------------------
 
-    def fork(self) -> PoliteClient:
-        """A new client for another thread: same settings, own session and state,
-        shared cancel switch."""
-        return PoliteClient(self.settings, sleep=self._sleep, clock=self._clock, jitter=self._jitter,
+    def fork(self, min_delay_seconds: float | None = None,
+             jitter_seconds: float | None = None) -> PoliteClient:
+        """A new client for another thread: same settings (or a store's own pause),
+        own session and state, shared cancel switch."""
+        pace = {k: v for k, v in (("min_delay_seconds", min_delay_seconds),
+                                  ("jitter_seconds", jitter_seconds)) if v is not None}
+        settings = dataclasses.replace(self.settings, **pace) if pace else self.settings
+        return PoliteClient(settings, sleep=self._sleep, clock=self._clock, jitter=self._jitter,
                             wall_clock=self._wall_clock, cancelled=self._cancelled)
 
     def cancel(self) -> None:

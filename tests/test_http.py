@@ -267,3 +267,22 @@ def test_fork_has_its_own_state_but_shares_cancel():
         other.get("https://shop.example.com/x")
     with pytest.raises(CancelledError):
         c.get("https://shop.example.com/x")
+
+
+def test_fork_with_a_store_pause_changes_only_the_new_client():
+    c, _, t = client([])
+    fast = c.fork(min_delay_seconds=2, jitter_seconds=1)
+    assert fast.settings.min_delay_seconds == 2 and fast.settings.jitter_seconds == 1
+    assert c.settings.min_delay_seconds == 5
+    fast.mark_request("shop.example.com")
+    fast.wait_turn("shop.example.com")
+    assert t.sleeps == [2]
+
+
+def test_crawl_delay_still_wins_over_a_store_pause():
+    c, _, t = client([])
+    fast = c.fork(min_delay_seconds=2)
+    fast._crawl_delay["shop.example.com"] = 10.0
+    fast.mark_request("shop.example.com")
+    fast.wait_turn("shop.example.com")
+    assert t.sleeps == [10]

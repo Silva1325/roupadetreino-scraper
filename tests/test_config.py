@@ -120,3 +120,22 @@ def test_gender_by_category_must_map_names_to_a_gender(tmp_path, rules):
     text = cfg().replace("currency: EUR}", f"currency: EUR, gender_by_category: {rules}}}")
     with pytest.raises(ConfigError, match="gender_by_category"):
         load_config(write(tmp_path, text))
+
+
+def test_a_store_can_have_its_own_pause(tmp_path):
+    from roupadetreino.sources import build_paces
+    text = cfg().replace("currency: EUR}", "currency: EUR, min_delay_seconds: 2, jitter_seconds: 1}")
+    config = load_config(write(tmp_path, text))
+    assert build_paces(config.sources) == {"shop": {"min_delay_seconds": 2.0, "jitter_seconds": 1.0}}
+    assert build_paces(load_config(write(tmp_path, cfg())).sources) == {}
+
+
+@pytest.mark.parametrize("extra, message", [
+    ("min_delay_seconds: 0.5", "politeness"),
+    ("min_delay_seconds: fast", "number of seconds"),
+    ("jitter_seconds: -1", "jitter_seconds"),
+])
+def test_a_store_pause_keeps_the_politeness_floor(tmp_path, extra, message):
+    text = cfg().replace("currency: EUR}", f"currency: EUR, {extra}}}")
+    with pytest.raises(ConfigError, match=message):
+        load_config(write(tmp_path, text))

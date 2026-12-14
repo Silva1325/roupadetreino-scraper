@@ -19,6 +19,8 @@ http:
                                  # Cada loja continua a receber um pedido de cada vez, com a
                                  # mesma pausa: só muda que as lojas deixam de esperar umas pelas
                                  # outras. A recolha passa a durar o que dura a loja mais lenta.
+                                 # Cada loja pode ter a sua pausa (min_delay_seconds, jitter_seconds);
+                                 # o Crawl-delay do robots.txt do site ganha sempre.
 
 anchoring:
   enabled: true                  # regista o hash de cada selo nos calendários públicos OpenTimestamps
@@ -60,11 +62,13 @@ sources:
     enabled: true
     base_url: https://eu.gymshark.com   # loja europeia, em EUR fixo (sem depender do IP)
     currency: EUR
+    min_delay_seconds: 2         # pausa própria desta loja (em vez dos 5s do bloco http):
+    jitter_seconds: 1            # muitas páginas, por isso 2s + 0 a 1s. Se aparecer 429 nos logs, subir.
     # O /products.json da Gymshark responde 403 em todos os hosts (www, eu, row), por
     # isso não serve o scraper Shopify normal. As páginas de produto, essas, abrem (200)
     # e trazem os dados embebidos no __NEXT_DATA__ (preço, "antes", stock, tamanhos,
     # género, cor). O scraper 'gymshark' lê o sitemap e abre uma página por produto
-    # (cada cor é uma página): ~2150 páginas, algumas horas ao ritmo do bloco http.
+    # (cada cor é uma página): ~2150 páginas, cerca de 2 horas à pausa abaixo.
     exclude_categories:
       - "eGift Card"             # cartões-presente: não são roupa nem equipamento
       - "Gift Card"
@@ -92,8 +96,10 @@ sources:
     enabled: true
     base_url: https://www.myprotein.pt
     currency: EUR                # cada página diz a moeda de cada tamanho; outra moeda = nada gravado
+    min_delay_seconds: 2         # pausa própria desta loja (em vez dos 5s do bloco http):
+    jitter_seconds: 1            # muitas páginas, por isso 2s + 0 a 1s. Se aparecer 429 nos logs, subir.
     # Lê o sitemap de produtos e abre uma página por produto (cada cor é uma página).
-    # São ~1100 páginas: cerca de 2 horas ao ritmo do bloco http acima.
+    # São ~1100 páginas: cerca de 1 hora à pausa acima.
     # include_paths: só entram produtos cujo endereço comece por um destes caminhos
     # (o resto do sitemap são suplementos, vitaminas e livros).
     include_paths:
@@ -108,10 +114,12 @@ sources:
     enabled: true
     base_url: https://www.gaspofficial.com
     currency: EUR                # a loja escolhe o mercado pelo IP: a partir de Portugal, EUR
+    min_delay_seconds: 2         # pausa própria desta loja (em vez dos 5s do bloco http):
+    jitter_seconds: 1            # muitas páginas, por isso 2s + 0 a 1s. Se aparecer 429 nos logs, subir.
     # Centra + Next.js. Os tamanhos e o stock NÃO vêm no HTML: o JavaScript da página
     # pede-os à API da Centra depois de carregar. Por isso cada página é aberta num
     # browser sem janela (Playwright + Chromium) e lê-se a resposta dessa API.
-    # ~860 páginas (uma por cor): pouco menos de 2 horas ao ritmo do bloco http acima.
+    # ~860 páginas (uma por cor): cerca de 1h15 à pausa acima.
     api_host: sfgroup.centra.com # o único outro site a que a página pode falar; o resto é bloqueado
     # A GASP só vende roupa de homem. Sem indicação no nome, a roupa fica "men";
     # os acessórios (cintos, straps, bonés) ficam unissexo. Vale a primeira regra que

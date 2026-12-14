@@ -16,7 +16,7 @@ from .db import SchemaError, connect, init_schema
 from .http import PoliteClient
 from .orchestrator import collection_day, run_collection, utc_now
 from .seal import seal_day, verify_seals
-from .sources import build_filters, build_scrapers
+from .sources import build_filters, build_paces, build_scrapers
 
 log = logging.getLogger("roupadetreino")
 
@@ -98,7 +98,7 @@ def _run(config: Config, conn) -> int:
     client = PoliteClient(config.http)
 
     result = run_collection(conn, scrapers, client, day, filters=build_filters(config.sources),
-                            max_workers=config.http.parallel_sources)
+                            max_workers=config.http.parallel_sources, paces=build_paces(config.sources))
     log.info("run %d for %s finished: %s", result.run_id, day, result.status)
     if result.status != "ok":
         failures += 1

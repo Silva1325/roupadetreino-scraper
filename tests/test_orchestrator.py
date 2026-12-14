@@ -131,3 +131,35 @@ def test_one_worker_runs_sources_one_after_another(conn):
     assert run_collection(conn, scrapers, client=None, day="2026-12-12", now=lambda: "t",
                           max_workers=1).status == "ok"
     assert overlap == [0, 0, 0]
+
+
+def test_each_store_gets_its_own_pause(conn):
+    class FakeClient:
+        def __init__(self, pace=None):
+            self.pace = pace or {}
+            self.forks = []
+
+        def fork(self, **pace):
+            child = FakeClient(pace)
+            self.forks.append(child)
+            return child
+
+        def cancel(self):
+            pass
+
+    seen = {}
+
+    class PaceScraper(StubScraper):
+        def fetch(self, client):
+            seen[self.source] = client.pace
+            return super().fetch(client)
+
+    root = FakeClient()
+    scrapers = [PaceScraper(s, [make_product(f"p-{s}", source=s)]) for s in "ab"]
+    paces = {"a": {"min_delay_seconds": 2.0, "jitter_seconds": 1.0}}
+    for workers in (1, 2):
+        seen.clear()
+        run_collection(conn, scrapers, client=root, day="2026-12-12", now=lambda: "t",
+                       max_workers=workers, paces=paces)
+        assert seen["a"] == paces["a"]
+        assert seen["b"] == {}

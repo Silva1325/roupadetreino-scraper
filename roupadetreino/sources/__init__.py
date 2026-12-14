@@ -64,6 +64,13 @@ def build_scrapers(sources: tuple[SourceConfig, ...]) -> list[Scraper]:
     return scrapers
 
 
+def build_paces(sources: tuple[SourceConfig, ...]) -> dict[str, dict[str, float]]:
+    """Each store's own pause between requests, where config sets one."""
+    keys = ("min_delay_seconds", "jitter_seconds")
+    paces = {cfg.name: {k: float(cfg.options[k]) for k in keys if k in cfg.options} for cfg in sources}
+    return {name: pace for name, pace in paces.items() if pace}
+
+
 def build_filters(sources: tuple[SourceConfig, ...]) -> dict[str, ProductFilter]:
     return {
         cfg.name: ProductFilter(
