@@ -60,6 +60,7 @@ class Config:
     timezone: str
     database_path: Path
     snapshots_dir: Path
+    reports_dir: Path
     http: HttpSettings
     backup: BackupSettings
     anchoring: AnchorSettings
@@ -136,6 +137,7 @@ def load_config(path: str | Path) -> Config:
         timezone=timezone,
         database_path=resolve(raw.get("database_path"), "database_path"),
         snapshots_dir=resolve(raw.get("snapshots_dir"), "snapshots_dir"),
+        reports_dir=resolve(raw.get("reports_dir", "data/reports"), "reports_dir"),
         http=http,
         backup=backup,
         anchoring=anchoring,

@@ -15,6 +15,7 @@ from .config import Config, ConfigError, load_config
 from .db import SchemaError, connect, init_schema
 from .http import PoliteClient
 from .orchestrator import collection_day, run_collection, utc_now
+from .report import write_report
 from .seal import seal_day, verify_seals
 from .sources import build_filters, build_paces, build_scrapers
 
@@ -32,6 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     p_verify.add_argument("--date", help="only this day (YYYY-MM-DD)")
     sub.add_parser("anchor", help="retry OpenTimestamps for seals not anchored yet")
     sub.add_parser("backup", help="make an encrypted backup now")
+    p_report = sub.add_parser("report", help="write the daily collection-health report")
+    p_report.add_argument("--date", help="which day (YYYY-MM-DD); defaults to today")
     p_restore = sub.add_parser("restore", help="decrypt a backup into a new database file")
     p_restore.add_argument("backup_file", type=Path)
     p_restore.add_argument("--private-key", type=Path, required=True)
@@ -78,6 +81,11 @@ def main(argv: list[str] | None = None) -> int:
                 out = create_backup(conn, config.backup.directory, config.backup.public_key_file,
                                     config.backup.keep, datetime.now(UTC), config.snapshots_dir)
                 print(f"Backup written: {out}")
+                return 0
+            if args.command == "report":
+                day = args.date or collection_day(config.timezone)
+                path = write_report(conn, day, config.reports_dir)
+                print(f"Report written: {path}")
                 return 0
         finally:
             conn.close()
@@ -129,6 +137,13 @@ def _run(config: Config, conn) -> int:
         except (BackupError, OSError) as exc:
             log.error("backup failed: %s", exc)
             failures += 1
+
+    try:
+        report_path = write_report(conn, day, config.reports_dir)
+        log.info("report written: %s", report_path)
+    except (OSError, sqlite3.Error) as exc:
+        log.error("could not write report: %s", exc)
+        failures += 1
 
     return 0 if failures == 0 else 1
 

@@ -30,6 +30,12 @@ def test_project_config_is_valid():
     youngla = next(s for s in scrapers if s.source == "youngla")
     assert type(youngla).__name__ == "ShopifyPagesScraper"
     assert youngla.currency == "EUR" and youngla.base_url == "https://eu.youngla.com"
+    assert config.reports_dir.name == "reports" and config.reports_dir.is_absolute()
+
+
+def test_reports_dir_defaults_when_absent(tmp_path):
+    config = load_config(write(tmp_path, cfg()))     # BASE sets no reports_dir
+    assert config.reports_dir == (tmp_path / "data" / "reports")
 
 
 def test_shopify_pages_type_is_accepted_and_built(tmp_path):

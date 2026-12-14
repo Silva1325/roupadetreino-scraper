@@ -5,6 +5,7 @@
 timezone: Europe/Lisbon          # define o "dia" de cada recolha
 database_path: data/roupadetreino.db
 snapshots_dir: data/snapshots    # ficheiros do dia + selos + provas OpenTimestamps
+reports_dir: data/reports        # relatório de saúde por dia (gerado a partir da BD; descartável)
 
 http:
   user_agent: "roupadetreino-scraper/0.1"
