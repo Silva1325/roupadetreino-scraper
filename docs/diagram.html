@@ -112,12 +112,12 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 </g>
 </svg>
 </div>
-<figcaption>Only the fetching runs in parallel. A store whose prices are in the wrong currency, that returns nothing, that is blocked (HTTP 429, as YoungLA was on the last run), or whose pages fail too often is saved as nothing that day, so its products are never wrongly marked inactive.</figcaption>
+<figcaption>Only the fetching runs in parallel. A store whose prices are in the wrong currency, that returns nothing, that is blocked (HTTP 429), or whose pages fail too often is saved as nothing that day, so its products are never wrongly marked inactive.</figcaption>
 </figure>
 
 <div class="figs">
-<div><b>5</b><span>stores enabled · Prozis left out, YoungLA blocked this run</span></div>
-<div><b>~8,600</b><span>products saved a day · 49,759 price points</span></div>
+<div><b>5</b><span>stores enabled · Prozis left out · YoungLA now read via the browser</span></div>
+<div><b>~8,600</b><span>products the last run · 49,759 price points (before YoungLA rejoins)</span></div>
 <div><b class="hi">~2 h</b><span>last run, the slowest store sets the pace with 4 stores in parallel — far less than one after another</span></div>
 </div>
 </main>
@@ -126,7 +126,7 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 {
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 const rows=[
- ['eu.youngla.com','Shopify','sitemap → product pages','reads theme var Variants + JSON-LD','shopify_pages.py','blocked 429'],
+ ['eu.youngla.com','Shopify','Chromium renders ~928 pages','reads theme var Variants + JSON-LD','shopify_pages.py + browser.py','≈2 h'],
  ['aloyoga.com/en-pt','Shopify, PT market','GET /products.json · 3,952','in EUR via /en-pt','shopify.py','minutes'],
  ['eu.gymshark.com','Next.js storefront','sitemap → 2,152 pages','reads __NEXT_DATA__','gymshark.py','≈1½–2 h'],
  ['myprotein.pt','THG platform','sitemap → 1,717 pages','reads schema.org JSON-LD','myprotein.py','≈1 h'],
