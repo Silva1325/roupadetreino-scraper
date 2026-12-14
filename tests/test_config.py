@@ -13,7 +13,7 @@ def test_project_config_is_valid():
     assert config.timezone == "Europe/Lisbon"
     assert config.database_path.is_absolute()
     scrapers = build_scrapers(config.sources)
-    assert {s.source for s in scrapers} == {"aloyoga", "youngla", "myprotein", "gasp", "gymshark"}
+    assert {s.source for s in scrapers} == {"aloyoga", "youngla", "myprotein", "gasp", "gymshark", "prozis"}
     gymshark = next(s for s in scrapers if s.source == "gymshark")
     assert gymshark.currency == "EUR" and gymshark.base_url == "https://eu.gymshark.com"
     alo = build_filters(config.sources)["aloyoga"]
@@ -30,6 +30,11 @@ def test_project_config_is_valid():
     youngla = next(s for s in scrapers if s.source == "youngla")
     assert type(youngla).__name__ == "ShopifyPagesScraper"
     assert youngla.currency == "EUR" and youngla.base_url == "https://eu.youngla.com"
+    prozis = next(s for s in scrapers if s.source == "prozis")
+    assert type(prozis).__name__ == "ProzisScraper"
+    assert prozis.host == "www.prozis.com"
+    assert prozis.sitemap_url == "https://prozis.com/pt/pt/sitemap_products.gz"
+    assert "Vestuário" in build_filters(config.sources)["prozis"].include_categories
     assert config.reports_dir.name == "reports" and config.reports_dir.is_absolute()
 
 
@@ -96,7 +101,7 @@ def test_invalid_sources(tmp_path, kwargs, message):
 
 
 def test_unimplemented_scraper_type_must_be_disabled(tmp_path):
-    config = load_config(write(tmp_path, cfg(type="prozis")))
+    config = load_config(write(tmp_path, cfg(type="decathlon")))
     with pytest.raises(ConfigError, match="not implemented"):
         build_scrapers(config.sources)
 

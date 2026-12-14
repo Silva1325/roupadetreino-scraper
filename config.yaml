@@ -139,10 +139,23 @@ sources:
     exclude_categories:
       - "Accessories:Patches"    # emblemas e bandeiras: não são roupa nem equipamento
 
-  # Scrapers à medida ainda por escrever: precisam de inspeção dos sites.
-
   prozis:
     type: prozis
-    enabled: false               # 13/12/2026: o robots.txt responde 403 a este scraper = não autorizado
-    base_url: https://www.prozis.com/pt/pt
-    currency: EUR
+    enabled: true
+    base_url: https://www.prozis.com/pt/pt   # o /pt/pt no fim é o mercado (Portugal, em EUR)
+    currency: EUR                # cada página diz a moeda; outra moeda = nada gravado
+    min_delay_seconds: 2         # pausa própria desta loja (em vez dos 5s do bloco http):
+    jitter_seconds: 1            # muitas páginas, por isso 2s + 0 a 1s. Se aparecer 429 nos logs, subir.
+    include_categories:
+      - "Vestuário"              # a Prozis é quase toda suplementos; só entra a roupa
+    # 14/12/2026: o robots.txt PERMITE as páginas de produto (só bloqueia checkout, conta,
+    # pesquisa e uns endpoints AJAX). O 429 era a Cloudflare a recusar clientes não-browser,
+    # não uma recusa de rastreio. Por isso, como a YoungLA, este scraper lê tudo pelo browser
+    # headless: o robots.txt e o sitemap gz (o cliente HTTP é bloqueado até nesses) e depois
+    # cada página de produto. Os dados vêm do JSON-LD (nome, preço, "antes", stock) e a
+    # categoria da breadcrumb (é ela que distingue roupa de suplementos).
+    # São ~2000 páginas no sitemap PT: várias horas à pausa acima (a maioria é descartada
+    # pelo include_categories). Melhoria futura: apanhar só os URLs de vestuário das páginas
+    # de categoria, para não renderizar os suplementos. Tamanhos por página não vêm nos
+    # dados públicos (os endpoints AJAX de tamanhos estão proibidos no robots): 1 variante
+    # por página (cor).

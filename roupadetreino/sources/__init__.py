@@ -11,6 +11,7 @@ from ..models import FetchResult
 from .gasp import GaspScraper
 from .gymshark import GymsharkScraper
 from .myprotein import MyProteinScraper
+from .prozis import ProzisScraper
 from .shopify import ShopifyScraper
 from .shopify_pages import ShopifyPagesScraper
 
@@ -59,6 +60,12 @@ def build_scrapers(sources: tuple[SourceConfig, ...]) -> list[Scraper]:
             ))
         elif cfg.type == "gymshark":
             scrapers.append(GymsharkScraper(
+                source=cfg.name,
+                base_url=cfg.options["base_url"],
+                currency=cfg.options["currency"],
+            ))
+        elif cfg.type == "prozis":
+            scrapers.append(ProzisScraper(
                 source=cfg.name,
                 base_url=cfg.options["base_url"],
                 currency=cfg.options["currency"],

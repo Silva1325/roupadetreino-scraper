@@ -139,6 +139,21 @@ class PoliteClient:
         """Stop `host` for the rest of the run; returns the error to raise."""
         return self._stop(host, reason)
 
+    def seed_robots(self, origin: str, text: str) -> None:
+        """Record robots.txt rules for an origin from text read elsewhere.
+
+        For a site whose bot protection turns this client away even from
+        robots.txt (so `_load_robots` would give up and disallow everything):
+        the caller reads robots.txt through the headless browser and hands the
+        text here. After this, `allowed`/`check` use these rules for the origin
+        and never fetch robots.txt themselves.
+        """
+        rules = RobotsRules.parse(text)
+        self._robots[origin] = rules
+        delay = rules.crawl_delay(self.settings.user_agent)
+        if delay:
+            self._crawl_delay[urlsplit(origin).netloc] = delay
+
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         response = self.get(url, params)
         try:

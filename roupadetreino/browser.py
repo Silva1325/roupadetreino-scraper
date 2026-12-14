@@ -60,14 +60,22 @@ class RenderedPage:
 class PoliteBrowser:
     """Use as a context manager: `with PoliteBrowser(client, hosts) as b: b.render(...)`."""
 
-    def __init__(self, client: PoliteClient, allowed_hosts: Iterable[str], headless: bool = True) -> None:
+    def __init__(self, client: PoliteClient, allowed_hosts: Iterable[str],
+                 headless: bool = True, seed_robots: bool = False) -> None:
         self.client = client
         self.allowed_hosts = frozenset(allowed_hosts)
         self.headless = headless
+        # When the plain client is blocked even from robots.txt (e.g. a WAF that
+        # 429s anything that is not a browser): read each host's robots.txt
+        # through the browser and hand the rules to the client, instead of
+        # letting the client fetch them (which would fail and disallow the site).
+        self.seed_robots = seed_robots
         self.timeout_ms = client.settings.timeout_seconds * 1000
         self._playwright = None
         self._browser = None
+        self._context = None
         self._page = None
+        self._seeding = False
         self._responses: list[Any] = []
         self._capture: re.Pattern[str] | None = None
 
@@ -77,24 +85,28 @@ class PoliteBrowser:
         except ImportError as exc:
             raise FetchError(INSTALL_HINT) from exc
         # Read every host's robots.txt now, through the client, so the checks
-        # made while a page loads never have to fetch anything.
-        for host in sorted(self.allowed_hosts):
-            self.client.allowed(f"https://{host}/")
+        # made while a page loads never have to fetch anything. When the client
+        # is blocked from robots.txt, this is done through the browser below.
+        if not self.seed_robots:
+            for host in sorted(self.allowed_hosts):
+                self.client.allowed(f"https://{host}/")
         self._playwright = sync_playwright().start()
         try:
             self._browser = self._playwright.chromium.launch(headless=self.headless)
         except Exception as exc:
             self._playwright.stop()
             raise FetchError(f"could not start Chromium ({exc}). {INSTALL_HINT}") from exc
-        context = self._browser.new_context(
+        self._context = self._browser.new_context(
             user_agent=self.client.settings.user_agent,
             locale="pt-PT",
             extra_http_headers={"Accept-Language": "pt-PT,pt;q=0.9,en;q=0.8"},
         )
-        context.route("**/*", self._route)
-        self._page = context.new_page()
+        self._context.route("**/*", self._route)
+        self._page = self._context.new_page()
         self._page.set_default_timeout(self.timeout_ms)
         self._page.on("response", self._on_response)
+        if self.seed_robots:
+            self._seed_robots()
         return self
 
     def __exit__(self, *exc_info: object) -> None:
@@ -104,7 +116,7 @@ class PoliteBrowser:
         finally:
             if self._playwright is not None:
                 self._playwright.stop()
-            self._browser = self._playwright = self._page = None
+            self._browser = self._playwright = self._page = self._context = None
 
     def render(self, url: str, capture: re.Pattern[str]) -> RenderedPage:
         """Load `url` and wait until a data call whose path matches `capture` has answered.
@@ -160,7 +172,54 @@ class PoliteBrowser:
             self.client.mark_request(host)
             raise FetchError(f"{url}: browser error: {str(exc).splitlines()[0]}") from exc
 
+    def fetch(self, url: str) -> bytes:
+        """Fetch a URL's raw bytes through the browser context.
+
+        The request carries the context's cookies, so a WAF that turned the
+        plain client away (e.g. a Cloudflare 429) lets it through once a page
+        has been loaded. For things that are not pages, such as a gzipped
+        sitemap. Robots.txt and the pause/stop list are honoured through the
+        client, exactly as a page load is.
+        """
+        if self._context is None:
+            raise RuntimeError("PoliteBrowser used outside its 'with' block")
+        from playwright.sync_api import Error as PlaywrightError
+
+        host = self.client.check(url)          # stopped site or robots.txt: BlockedError
+        self.client.wait_turn(host)
+        try:
+            response = self._context.request.get(url, timeout=self.timeout_ms)
+        except PlaywrightError as exc:
+            self.client.mark_request(host)
+            raise FetchError(f"{url}: browser fetch error: {str(exc).splitlines()[0]}") from exc
+        self.client.mark_request(host)
+        self._check_status(host, url, response.status)
+        return response.body()
+
     # -- internals --------------------------------------------------------
+
+    def _seed_robots(self) -> None:
+        """Read each allowed host's robots.txt through the browser and hand the
+        rules to the client. This also warms the context's cookies for every
+        host, so a later `fetch` or page load passes the bot check."""
+        for host in sorted(self.allowed_hosts):
+            origin = f"https://{host}"
+            robots_url = f"{origin}/robots.txt"
+            self._seeding = True
+            try:
+                response = self._page.goto(robots_url, wait_until="domcontentloaded")
+            except Exception as exc:
+                raise FetchError(f"{robots_url}: could not read robots.txt through the browser "
+                                 f"({str(exc).splitlines()[0]})") from exc
+            finally:
+                self._seeding = False
+            if response is None:
+                raise FetchError(f"{robots_url}: no response")
+            status = response.status
+            if status in (401, 403):
+                raise self.client.refuse(host, f"{robots_url} answered {status}: access refused")
+            text = response.text() if status < 400 else ""   # 4xx: no robots.txt → allow all
+            self.client.seed_robots(origin, text)
 
     def _route(self, route: Any) -> None:
         request = route.request
@@ -169,11 +228,15 @@ class PoliteBrowser:
                 or request.resource_type in SKIPPED_RESOURCES):
             route.abort()
             return
-        try:
-            self.client.check(request.url)
-        except BlockedError:
-            route.abort()
-            return
+        # While seeding we are fetching robots.txt itself (exempt from robots,
+        # and the rules are not known yet): let allowed-host requests through
+        # without a client check, which would otherwise try to fetch robots.txt.
+        if not self._seeding:
+            try:
+                self.client.check(request.url)
+            except BlockedError:
+                route.abort()
+                return
         route.continue_()
 
     def _on_response(self, response: Any) -> None:

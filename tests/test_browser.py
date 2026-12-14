@@ -149,3 +149,97 @@ def test_collect_stops_the_api_host_when_it_refuses():
         b._collect("https://www.shop.example.com/p/1", Gone)
     with pytest.raises(BlockedError):
         c.check("https://api.example.com/products/2")
+
+
+# -- reading robots.txt and raw bytes through the browser (seed_robots / fetch) --
+
+class FakeGoto:
+    def __init__(self, status, body=""):
+        self.status = status
+        self._body = body
+
+    def text(self):
+        return self._body
+
+
+class FakeSeedPage:
+    def __init__(self, responses):
+        self.responses = responses
+        self.visited = []
+
+    def goto(self, url, wait_until=None):
+        self.visited.append(url)
+        return self.responses[url]
+
+
+class FakeBody:
+    def __init__(self, status, body=b""):
+        self.status = status
+        self._body = body
+
+    def body(self):
+        return self._body
+
+
+class FakeRequestApi:
+    def __init__(self, responses):
+        self.responses = responses
+        self.requested = []
+
+    def get(self, url, timeout=None):
+        self.requested.append(url)
+        return self.responses[url]
+
+
+def test_seed_robots_reads_rules_through_the_browser_not_the_client():
+    c, session, _ = client([], robots=True)
+    b = PoliteBrowser(c, {"www.prozis.com"}, seed_robots=True)
+    b._page = FakeSeedPage({
+        "https://www.prozis.com/robots.txt": FakeGoto(200, "User-agent: *\nDisallow: /account/\n"),
+    })
+    b._seed_robots()
+    assert c.allowed("https://www.prozis.com/pt/pt/prozis/x") is True
+    assert c.allowed("https://www.prozis.com/account/orders") is False
+    assert session.urls == []          # the client never fetched robots.txt itself
+
+
+def test_seed_robots_refused_stops_the_host():
+    c, _, _ = client([], robots=True)
+    b = PoliteBrowser(c, {"www.prozis.com"}, seed_robots=True)
+    b._page = FakeSeedPage({"https://www.prozis.com/robots.txt": FakeGoto(403)})
+    with pytest.raises(BlockedError):
+        b._seed_robots()
+
+
+def test_route_during_seeding_skips_the_client_check():
+    # robots is on but nothing is seeded yet; without the seeding guard the
+    # route would try to fetch robots.txt through the (empty) client and fail.
+    b, _, _ = browser(robots=True)
+    b._seeding = True
+    route = FakeRoute("https://www.shop.example.com/robots.txt", "document")
+    b._route(route)
+    assert route.outcome == "sent"
+
+
+def test_fetch_returns_raw_bytes_through_the_context():
+    c, _, _ = client([], robots=False)
+    b = PoliteBrowser(c, {"prozis.com"})
+    url = "https://prozis.com/pt/pt/sitemap_products.gz"
+    b._context = SimpleNamespace(request=FakeRequestApi({url: FakeBody(200, b"gzdata")}))
+    assert b.fetch(url) == b"gzdata"
+
+
+def test_fetch_that_is_rate_limited_stops_the_host():
+    c, _, _ = client([], robots=False)
+    b = PoliteBrowser(c, {"prozis.com"})
+    b._context = SimpleNamespace(request=FakeRequestApi({"https://prozis.com/x": FakeBody(429)}))
+    with pytest.raises(BlockedError):
+        b.fetch("https://prozis.com/x")
+    with pytest.raises(BlockedError):
+        c.check("https://prozis.com/y")
+
+
+def test_fetch_outside_with_block_is_a_bug():
+    b, _, _ = browser()
+    with pytest.raises(RuntimeError):
+        b.fetch("https://www.shop.example.com/x")
