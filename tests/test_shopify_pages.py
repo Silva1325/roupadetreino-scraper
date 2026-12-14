@@ -1,8 +1,10 @@
 import json
+from contextlib import contextmanager
 
 import pytest
 
-from roupadetreino.http import BlockedError, FetchError, GoneError
+from roupadetreino.browser import PageGoneError, RenderedPage
+from roupadetreino.http import BlockedError, FetchError
 from roupadetreino.sources.shopify_pages import ShopifyPagesScraper, parse_page
 
 from .conftest import FIXTURES
@@ -135,9 +137,10 @@ class Response:
 
 
 class FakeClient:
-    def __init__(self, files, pages, disallowed=()):
+    """Serves the sitemap files the scraper reads over HTTP; pages go through the browser."""
+
+    def __init__(self, files, disallowed=()):
         self.files = files
-        self.pages = pages
         self.disallowed = set(disallowed)
         self.requests = []
 
@@ -148,29 +151,49 @@ class FakeClient:
         self.requests.append(url)
         return Response(self.files[url])
 
-    def get_text(self, url, params=None):
-        self.requests.append(url)
-        result = self.pages[url]
-        if isinstance(result, Exception):
-            raise result
-        return result if isinstance(result, tuple) else (result, url)
+
+class FakeBrowser:
+    """Serves rendered pages by URL; a page may be HTML, a RenderedPage, or an exception."""
+
+    def __init__(self, pages):
+        self.pages = pages
+        self.loaded = []
+        self.hosts = None
+
+    def factory(self, client, hosts):
+        self.hosts = hosts
+
+        @contextmanager
+        def opened():
+            yield self
+        return opened()
+
+    def load(self, url):
+        self.loaded.append(url)
+        page = self.pages[url]
+        if isinstance(page, Exception):
+            raise page
+        if isinstance(page, RenderedPage):
+            return page
+        return RenderedPage(url=url, html=page, captured=[])
 
 
 def good_page(pid):
     return page(jsonld(pid=pid), theme([variant()]))
 
 
-def store(page_urls, pages, children=None, **kw):
+def store(page_urls, pages, children=None, disallowed=()):
     children = children or [f"{BASE}/sitemap_products_1.xml"]
     index = "<sitemapindex>" + "".join(f"<sitemap><loc>{u}</loc></sitemap>" for u in children) + "</sitemapindex>"
     urlset = "<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in page_urls) + "</urlset>"
     files = {f"{BASE}/sitemap.xml": index.encode(),
              f"{BASE}/sitemap_products_1.xml": urlset.encode()}
-    return FakeClient(files, pages, **kw)
+    return FakeClient(files, disallowed=disallowed), FakeBrowser(pages)
 
 
-def scraper(**kw):
-    return ShopifyPagesScraper(source="youngla", base_url=BASE + "/", currency="EUR", **kw)
+def scraper(browser, **kw):
+    return ShopifyPagesScraper(source="youngla", base_url=BASE + "/", currency="EUR",
+                               browser_factory=browser.factory, **kw)
 
 
 def product_url(handle):
@@ -181,35 +204,36 @@ def test_reads_only_product_pages_from_this_store():
     a, b = product_url("a"), product_url("b")
     collection = f"{BASE}/collections/women"
     elsewhere = "https://www.example.com/products/fake"
-    client = store([a, collection, elsewhere, b, a], {a: good_page("1"), b: good_page("2")})
+    client, browser = store([a, collection, elsewhere, b, a], {a: good_page("1"), b: good_page("2")})
 
-    result = scraper().fetch(client)
+    result = scraper(browser).fetch(client)
 
     assert [p.external_id for p in result.products] == ["1", "2"]
-    assert collection not in client.requests and elsewhere not in client.requests
-    assert client.requests.count(a) == 1
+    assert browser.hosts == frozenset({"eu.youngla.com"})          # the page host, nothing else
+    assert collection not in browser.loaded and elsewhere not in browser.loaded
+    assert browser.loaded.count(a) == 1
 
 
 def test_locale_sitemap_and_locale_pages_are_ignored():
     a = product_url("a")
     german_page = f"{BASE}/de/products/a"
-    client = store([a], {a: good_page("1")},
-                   children=[f"{BASE}/sitemap_products_1.xml", f"{BASE}/de/sitemap_products_1.xml"])
+    client, browser = store([a], {a: good_page("1")},
+                            children=[f"{BASE}/sitemap_products_1.xml", f"{BASE}/de/sitemap_products_1.xml"])
     client.files[f"{BASE}/de/sitemap_products_1.xml"] = (
         f"<urlset><url><loc>{german_page}</loc></url></urlset>".encode())
 
-    result = scraper().fetch(client)
+    result = scraper(browser).fetch(client)
 
     assert [p.external_id for p in result.products] == ["1"]
     assert f"{BASE}/de/sitemap_products_1.xml" not in client.requests
-    assert german_page not in client.requests
+    assert german_page not in browser.loaded
 
 
 def test_a_gone_page_is_skipped_without_counting_as_a_failure():
     a, b = product_url("a"), product_url("b")
-    client = store([a, b], {a: GoneError(f"{a} answered HTTP 404"), b: good_page("2")})
+    client, browser = store([a, b], {a: PageGoneError(f"{a} answered HTTP 404"), b: good_page("2")})
 
-    result = scraper().fetch(client)
+    result = scraper(browser).fetch(client)
 
     assert [p.external_id for p in result.products] == ["2"]
     assert len(result.skipped) == 1 and "gone" in result.skipped[0]
@@ -221,7 +245,8 @@ def test_a_few_failed_pages_are_skipped():
     pages[urls[1]] = FetchError("network error")
     pages[urls[2]] = "<html>no data</html>"
 
-    result = scraper().fetch(store(urls, pages))
+    client, browser = store(urls, pages)
+    result = scraper(browser).fetch(client)
 
     assert [p.external_id for p in result.products] == ["1", "4", "5"]
     assert len(result.skipped) == 2
@@ -233,26 +258,29 @@ def test_too_many_failed_pages_save_nothing():
     for u in urls[:12]:
         pages[u] = FetchError("network error")
 
+    client, browser = store(urls, pages)
     with pytest.raises(FetchError, match="12 of 40"):
-        scraper().fetch(store(urls, pages))
+        scraper(browser).fetch(client)
 
 
 def test_blocked_site_stops_the_whole_collection():
     a, b = product_url("a"), product_url("b")
-    client = store([a, b], {a: BlockedError("403"), b: good_page("2")})
+    client, browser = store([a, b], {a: BlockedError("403"), b: good_page("2")})
 
     with pytest.raises(BlockedError):
-        scraper().fetch(client)
-    assert b not in client.requests
+        scraper(browser).fetch(client)
+    assert b not in browser.loaded
 
 
 def test_a_page_in_another_currency_saves_nothing():
     a = product_url("a")
     html = page(jsonld(offers=[offer(currency="USD")]), theme([variant()]))
+    client, browser = store([a], {a: html})
     with pytest.raises(FetchError, match="USD"):
-        scraper().fetch(store([a], {a: html}))
+        scraper(browser).fetch(client)
 
 
 def test_empty_sitemap_is_an_error():
+    client, browser = store([], {})
     with pytest.raises(FetchError, match="lists no product"):
-        scraper().fetch(store([], {}))
+        scraper(browser).fetch(client)

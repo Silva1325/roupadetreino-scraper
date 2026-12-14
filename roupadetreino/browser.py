@@ -133,6 +133,33 @@ class PoliteBrowser:
         finally:
             self._capture = None
 
+    def load(self, url: str) -> RenderedPage:
+        """Load `url` and return it once its DOM is in place, waiting for no data call.
+
+        For stores whose product data is already in the HTML the server sends:
+        the browser is used only to get past a bot check that turns a plain HTTP
+        client away (e.g. a Cloudflare 429), and to run whatever the page needs
+        to render. No data call is captured, so `captured` comes back empty.
+        """
+        if self._page is None:
+            raise RuntimeError("PoliteBrowser used outside its 'with' block")
+        from playwright.sync_api import Error as PlaywrightError
+
+        host = self.client.check(url)          # stopped site or robots.txt: BlockedError
+        self.client.wait_turn(host)
+        self._responses = []
+        self._capture = None
+        try:
+            response = self._page.goto(url, wait_until="domcontentloaded")
+            self.client.mark_request(host)
+            if response is None:
+                raise FetchError(f"{url}: no response")
+            self._check_status(host, url, response.status)
+            return RenderedPage(url=self._page.url, html=self._page.content(), captured=[])
+        except PlaywrightError as exc:
+            self.client.mark_request(host)
+            raise FetchError(f"{url}: browser error: {str(exc).splitlines()[0]}") from exc
+
     # -- internals --------------------------------------------------------
 
     def _route(self, route: Any) -> None:

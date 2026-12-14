@@ -55,11 +55,13 @@ sources:
     base_url: https://eu.youngla.com   # loja europeia; a www (EUA) bloqueia com 429
     currency: EUR                # cada página diz a moeda; outra moeda = nada gravado
     # O /products.json responde 429 (Cloudflare, Retry-After fixo de 60), tanto na www
-    # (EUA) como na eu, por isso o scraper 'shopify' normal não serve. Mas as páginas de
-    # produto abrem (200) e o robots.txt diz que o HTML de produtos é rastreável. O scraper
-    # 'shopify_pages' lê o sitemap e abre uma página por produto (cada cor é uma página):
-    # ~928 páginas, à pausa normal do bloco http (5s + 0-3s). Lê as variantes do JSON do
-    # tema da página (preço, "antes", stock, tamanhos e cores) e a moeda do JSON-LD.
+    # (EUA) como na eu, por isso o scraper 'shopify' normal não serve. A Cloudflare da
+    # YoungLA também recusa (429) as páginas de produto a um cliente HTTP simples, mas
+    # abre-as a um browser a sério; o robots.txt diz que o HTML de produtos é rastreável.
+    # Por isso o scraper 'shopify_pages' lê o sitemap pelo cliente HTTP e abre cada página
+    # num browser sem janela (Playwright + Chromium), uma por produto (cada cor é uma
+    # página): ~928 páginas, à pausa normal do bloco http (5s + 0-3s). Lê as variantes do
+    # JSON do tema da página (preço, "antes", stock, tamanhos e cores) e a moeda do JSON-LD.
     # As cópias por idioma (/de/...) do sitemap ficam de fora.
 
   gymshark:

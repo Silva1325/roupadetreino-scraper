@@ -1,11 +1,12 @@
 """Scraper for a Shopify store read one product page at a time.
 
 Some Shopify stores answer the handy /products.json endpoint with 429 or 403
-(YoungLA does: Cloudflare rate-limits it), yet every product page is public
-(HTTP 200) and robots.txt says the product HTML is crawlable. So this scraper
-works like myprotein.py and gymshark.py: it reads the sitemap, then opens one
-page per product (each colour is a page of its own) and takes the data the
-page already carries.
+(YoungLA does: Cloudflare rate-limits it), and turn a plain HTTP client away
+from the product pages too (eu.youngla.com answers them with 429). Yet every
+product page is public and robots.txt says the product HTML is crawlable, so a
+real browser loads them fine. This scraper reads the sitemap through the HTTP
+client, then opens one page per product (each colour is a page of its own) in a
+headless browser (browser.py) and takes the data the page already carries.
 
 Each page embeds the store's own variants JSON (the theme's `var Variants`
 array: every size/colour with its id, price, "was" price and in-stock flag),
@@ -15,8 +16,8 @@ currency the page is priced in, which must match config or nothing is saved.
 A store whose pages carry no `var Variants` array is read from the JSON-LD
 offers instead (one offer per variant), without a "was" price.
 
-One request per product page, so a full catalogue takes a couple of hours at
-the polite pace set in config.yaml.
+One page per product, so a full catalogue takes a couple of hours at the polite
+pace set in config.yaml.
 """
 
 from __future__ import annotations
@@ -25,12 +26,15 @@ import html
 import json
 import logging
 import re
+from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
+from ..browser import PageGoneError, PoliteBrowser, RenderedPage
 from ..classify import infer_gender
-from ..http import BlockedError, FetchError, GoneError, PoliteClient
+from ..http import BlockedError, FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
 from ..money import to_cents
 from .myprotein import read_sitemap
@@ -50,6 +54,13 @@ _CURRENCY = re.compile(r"^[A-Z]{3}$")
 _VARIANT_ID = re.compile(r"[?&]variant=(\d+)")
 
 
+class PageLoader(Protocol):
+    def load(self, url: str) -> RenderedPage: ...
+
+
+BrowserFactory = Callable[[PoliteClient, frozenset[str]], AbstractContextManager[PageLoader]]
+
+
 class ShopifyPagesScraper:
     def __init__(
         self,
@@ -58,6 +69,7 @@ class ShopifyPagesScraper:
         currency: str,
         max_products: int = 5000,
         max_failure_ratio: float = 0.05,
+        browser_factory: BrowserFactory = PoliteBrowser,
     ) -> None:
         self.source = source
         self.base_url = base_url.rstrip("/")
@@ -65,6 +77,7 @@ class ShopifyPagesScraper:
         self.currency = currency
         self.max_products = max_products
         self.max_failure_ratio = max_failure_ratio
+        self.browser_factory = browser_factory
 
     # -- collection -------------------------------------------------------
 
@@ -75,7 +88,7 @@ class ShopifyPagesScraper:
         if len(urls) > self.max_products:
             raise FetchError(f"{self.source}: sitemap lists {len(urls)} products, above max_products "
                              f"({self.max_products})")
-        log.info("%s: %d product pages to read", self.source, len(urls))
+        log.info("%s: %d product pages to render", self.source, len(urls))
 
         result = FetchResult()
         seen: set[str] = set()
@@ -87,30 +100,31 @@ class ShopifyPagesScraper:
             result.skipped.append(note)
             log.warning("%s: skipped %s", self.source, note)
 
-        for number, url in enumerate(urls, start=1):
-            if not client.allowed(url):
-                result.skipped.append(f"{url}: robots.txt disallows it")
-                continue
-            attempted += 1
-            try:
-                page, final_url = client.get_text(url)
-                product = parse_page(page, final_url, self.source)
-            except BlockedError:
-                raise                 # the site refused us: stop this store, save nothing
-            except GoneError as exc:
-                result.skipped.append(f"{url}: gone ({exc})")   # stale sitemap entry, not a failure
-                attempted -= 1
-            except (FetchError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
-                fail(f"{url}: {exc}")
-            else:
-                if product.external_id not in seen:
-                    seen.add(product.external_id)
-                    result.products.append(product)
-            if number % 100 == 0:
-                log.info("%s: %d/%d pages read", self.source, number, len(urls))
-            if failures >= 25 and failures * 2 > attempted:
-                raise FetchError(f"{self.source}: {failures} of the first {attempted} pages failed; "
-                                 "the site has probably changed")
+        with self.browser_factory(client, frozenset({self.host})) as browser:
+            for number, url in enumerate(urls, start=1):
+                if not client.allowed(url):
+                    result.skipped.append(f"{url}: robots.txt disallows it")
+                    continue
+                attempted += 1
+                try:
+                    page = browser.load(url)
+                    product = parse_page(page.html, page.url, self.source)
+                except BlockedError:
+                    raise                 # the site refused us: stop this store, save nothing
+                except PageGoneError as exc:
+                    result.skipped.append(f"{url}: gone ({exc})")   # stale sitemap entry, not a failure
+                    attempted -= 1
+                except (FetchError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                    fail(f"{url}: {exc}")
+                else:
+                    if product.external_id not in seen:
+                        seen.add(product.external_id)
+                        result.products.append(product)
+                if number % 100 == 0:
+                    log.info("%s: %d/%d pages rendered", self.source, number, len(urls))
+                if failures >= 25 and failures * 2 > attempted:
+                    raise FetchError(f"{self.source}: {failures} of the first {attempted} pages failed; "
+                                     "the site has probably changed")
 
         allowed = max(10, int(attempted * self.max_failure_ratio))
         if failures > allowed:
