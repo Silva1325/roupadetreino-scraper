@@ -93,3 +93,41 @@ def test_interrupted_run_is_recorded_as_failed(conn):
         run(conn, [StubScraper("a", error=KeyboardInterrupt())])
     status, details = conn.execute("SELECT status, details FROM runs").fetchone()
     assert status == "failed" and "interrupted" in details
+
+
+def test_sources_are_fetched_at_the_same_time_and_saved_from_the_main_thread(conn):
+    import threading
+    barrier = threading.Barrier(3, timeout=5)   # fails unless all three fetch at once
+    fetch_threads = set()
+
+    class ConcurrentScraper(StubScraper):
+        def fetch(self, client):
+            fetch_threads.add(threading.current_thread().name)
+            barrier.wait()
+            return super().fetch(client)
+
+    scrapers = [ConcurrentScraper(s, [make_product(f"p-{s}", source=s)]) for s in "abc"]
+    result = run_collection(conn, scrapers, client=None, day="2026-12-12", now=lambda: "t", max_workers=3)
+
+    assert result.status == "ok"
+    assert len(fetch_threads) == 3 and threading.current_thread().name not in fetch_threads
+    assert conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 3
+
+
+def test_one_worker_runs_sources_one_after_another(conn):
+    import threading
+    running = []
+    overlap = []
+
+    class SerialScraper(StubScraper):
+        def fetch(self, client):
+            overlap.append(len(running))
+            running.append(self.source)
+            threading.Event().wait(0.01)
+            running.remove(self.source)
+            return super().fetch(client)
+
+    scrapers = [SerialScraper(s, [make_product(f"p-{s}", source=s)]) for s in "abc"]
+    assert run_collection(conn, scrapers, client=None, day="2026-12-12", now=lambda: "t",
+                          max_workers=1).status == "ok"
+    assert overlap == [0, 0, 0]

@@ -97,7 +97,8 @@ def _run(config: Config, conn) -> int:
         return 2
     client = PoliteClient(config.http)
 
-    result = run_collection(conn, scrapers, client, day, filters=build_filters(config.sources))
+    result = run_collection(conn, scrapers, client, day, filters=build_filters(config.sources),
+                            max_workers=config.http.parallel_sources)
     log.info("run %d for %s finished: %s", result.run_id, day, result.status)
     if result.status != "ok":
         failures += 1

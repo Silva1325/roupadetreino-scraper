@@ -254,3 +254,16 @@ def test_browser_hooks_share_the_pace_and_the_stop_list():
     assert isinstance(raise_me, BlockedError)
     with pytest.raises(BlockedError, match="no more requests"):
         c.check("https://shop.example.com/p/2")
+
+
+def test_fork_has_its_own_state_but_shares_cancel():
+    from roupadetreino.http import CancelledError
+    c, _, _ = client([FakeResponse(200)])
+    other = c.fork()
+    assert other is not c and other.session is not c.session
+    assert other.settings is c.settings
+    c.cancel()
+    with pytest.raises(CancelledError):
+        other.get("https://shop.example.com/x")
+    with pytest.raises(CancelledError):
+        c.get("https://shop.example.com/x")

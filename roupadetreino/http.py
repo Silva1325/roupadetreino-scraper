@@ -8,6 +8,10 @@
 - stops immediately on 401/403 instead of insisting (insisting is what gets
   an IP blocked for longer); a stopped site gets no more requests this run;
 - certificate verification is always on.
+
+One client is used by one thread. To scrape several stores at once, give each
+its own client with fork(): forks share only the cancel switch, so Ctrl+C
+(cancel()) stops all of them at their next request or pause.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import email.utils
 import logging
 import random
+import threading
 import time
 from collections.abc import Callable
 from datetime import UTC
@@ -40,6 +45,10 @@ class BlockedError(FetchError):
     """The site refused access (401/403 or robots.txt). Stop that source."""
 
 
+class CancelledError(FetchError):
+    """The run was cancelled (e.g. Ctrl+C) while this client was working."""
+
+
 class PoliteClient:
     def __init__(
         self,
@@ -49,8 +58,10 @@ class PoliteClient:
         clock: Callable[[], float] = time.monotonic,
         jitter: Callable[[float, float], float] = random.uniform,
         wall_clock: Callable[[], float] = time.time,
+        cancelled: threading.Event | None = None,
     ) -> None:
         self.settings = settings
+        self._cancelled = cancelled or threading.Event()
         self.session = session or requests.Session()
         self.session.headers.update({
             "User-Agent": settings.user_agent,
@@ -68,6 +79,20 @@ class PoliteClient:
 
     # -- public API -------------------------------------------------------
 
+    def fork(self) -> PoliteClient:
+        """A new client for another thread: same settings, own session and state,
+        shared cancel switch."""
+        return PoliteClient(self.settings, sleep=self._sleep, clock=self._clock, jitter=self._jitter,
+                            wall_clock=self._wall_clock, cancelled=self._cancelled)
+
+    def cancel(self) -> None:
+        """Make this client and its forks refuse any further request."""
+        self._cancelled.set()
+
+    def _check_cancelled(self) -> None:
+        if self._cancelled.is_set():
+            raise CancelledError("run cancelled")
+
     def get(self, url: str, params: dict[str, Any] | None = None) -> requests.Response:
         self.check(url)
         return self._get_with_retries(url, params)
@@ -77,6 +102,7 @@ class PoliteClient:
 
     def check(self, url: str) -> str:
         """Raise BlockedError if `url` may not be requested now; return its host."""
+        self._check_cancelled()
         host = urlsplit(url).netloc
         if host in self._stopped:
             raise BlockedError(f"{host}: no more requests this run ({self._stopped[host]})")
@@ -157,6 +183,7 @@ class PoliteClient:
         elapsed = self._clock() - last
         if elapsed < delay:
             self._sleep(delay - elapsed)
+        self._check_cancelled()
 
     def _get_with_retries(
         self,
@@ -231,3 +258,4 @@ class PoliteClient:
             raise FetchError(f"{url}: asked to wait {wait:.0f}s ({reason}), above the limit; stopping")
         log.info("%s on %s; waiting %.0fs before retrying", reason, url, wait)
         self._sleep(wait)
+        self._check_cancelled()

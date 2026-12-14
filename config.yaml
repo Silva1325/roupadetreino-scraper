@@ -15,6 +15,10 @@ http:
   backoff_base_seconds: 10       # 10s, 20s, 40s...
   max_backoff_seconds: 300       # se o site pedir mais do que isto, desiste
   respect_robots_txt: true
+  parallel_sources: 8            # lojas recolhidas ao mesmo tempo (1 = uma de cada vez).
+                                 # Cada loja continua a receber um pedido de cada vez, com a
+                                 # mesma pausa: só muda que as lojas deixam de esperar umas pelas
+                                 # outras. A recolha passa a durar o que dura a loja mais lenta.
 
 anchoring:
   enabled: true                  # regista o hash de cada selo nos calendários públicos OpenTimestamps

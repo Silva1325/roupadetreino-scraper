@@ -31,6 +31,7 @@ class HttpSettings:
     backoff_base_seconds: float = 10.0
     max_backoff_seconds: float = 300.0
     respect_robots_txt: bool = True
+    parallel_sources: int = 8     # stores scraped at the same time (each still one request at a time)
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,7 @@ def load_config(path: str | Path) -> Config:
         backoff_base_seconds=_number(http_raw, "backoff_base_seconds", 10.0),
         max_backoff_seconds=_number(http_raw, "max_backoff_seconds", 300.0),
         respect_robots_txt=bool(http_raw.get("respect_robots_txt", True)),
+        parallel_sources=int(_number(http_raw, "parallel_sources", 8)),
     )
     if http.min_delay_seconds < MIN_DELAY_FLOOR_SECONDS:
         raise ConfigError(
@@ -107,6 +109,8 @@ def load_config(path: str | Path) -> Config:
         )
     if http.max_retries < 0 or http.jitter_seconds < 0 or http.timeout_seconds <= 0:
         raise ConfigError("http: retries/jitter must be >= 0 and timeout > 0")
+    if http.parallel_sources < 1:
+        raise ConfigError("http.parallel_sources must be at least 1 (1 = one store after another)")
 
     backup_raw = _section(raw, "backup")
     backup = BackupSettings(
