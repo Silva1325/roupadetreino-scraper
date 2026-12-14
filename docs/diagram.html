@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How roupadetreino works</title>
+<meta name="claude:search" content="An architecture diagram of a daily price scraper for sportswear stores. It shows the stores scraped in parallel, the method used for each one, how the main thread saves to SQLite, and the seal, timestamp and encrypted backup steps that follow. A flowchart or system overview on a white page with a yellow highlight.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#eef1f4);--card:light-dark(#ffffff,#171c22);--muted:light-dark(#55606b,#9aa6b2);--y:#ffd84a;--zone:light-dark(#fff6cf,#2b2614)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Manrope,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(24px,4vw,56px);padding-inline:max(5vw,16px)}
+main{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.5vw,48px);line-height:1.05;margin:0 0 10px;font-weight:700}
+p.lead{margin:0 0 24px;max-width:68ch;color:var(--muted)}
+.scroll{overflow-x:auto}
+svg{display:block;width:100%;min-width:900px;height:auto;color:var(--ink);font-family:Manrope,system-ui,sans-serif}
+figure{margin:0}
+figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
+.figs{display:flex;flex-wrap:wrap;gap:0;border-top:2px solid var(--ink);margin-top:32px}
+.figs div{flex:1 1 200px;padding:16px 20px 4px 0}
+.figs b{display:block;font-size:clamp(30px,4vw,44px);line-height:1.05}
+.figs b.hi{background:var(--y);color:#101418;width:fit-content;padding:2px 10px}
+.figs span{color:var(--muted);font-size:15px}
+</style>
+</head>
+<body>
+<main class="band">
+<h1>How the scraper collects a day of prices</h1>
+<p class="lead">One command, <code>python -m roupadetreino run</code>, scrapes every enabled store at the same time, saves the results one store at a time, then seals, timestamps and backs up the day.</p>
+
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 1120 760" role="img" aria-label="Five stores are scraped in parallel threads, each with its own method; the main thread saves each finished store to SQLite, then the day is sealed, anchored with OpenTimestamps and backed up encrypted.">
+<defs>
+<marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+</defs>
+
+<!-- start-up row -->
+<g font-size="13">
+<rect x="20" y="20" width="170" height="56" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="105" y="44" text-anchor="middle" font-weight="700">config.yaml</text>
+<text x="105" y="62" text-anchor="middle" fill="var(--muted)">stores, pace, filters</text>
+<line x1="190" y1="48" x2="246" y2="48" stroke="currentColor" marker-end="url(#a)"/>
+<text x="218" y="40" text-anchor="middle" fill="var(--muted)">read</text>
+
+<rect x="250" y="20" width="170" height="56" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="335" y="44" text-anchor="middle" font-weight="700">cli.py run</text>
+<text x="335" y="62" text-anchor="middle" fill="var(--muted)">daily job</text>
+<line x1="420" y1="48" x2="476" y2="48" stroke="currentColor" marker-end="url(#a)"/>
+
+<rect x="480" y="20" width="300" height="56" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="630" y="44" text-anchor="middle" font-weight="700">orchestrator.run_collection()</text>
+<text x="630" y="62" text-anchor="middle" fill="var(--muted)">one thread + one PoliteClient per store</text>
+<path d="M515 76V104" stroke="currentColor" fill="none" marker-end="url(#a)"/>
+<text x="525" y="96" fill="var(--muted)">starts up to 8 threads</text>
+</g>
+
+<!-- parallel zone -->
+<rect x="10" y="108" width="610" height="420" rx="12" fill="var(--zone)" stroke="var(--y)" stroke-width="2"/>
+<text x="24" y="126" font-size="13" font-weight="700">In parallel · each site still gets one request at a time, 5s + 0–3s pause, robots.txt, stop on 401/403/429</text>
+
+<g id="rows" font-size="13"></g>
+
+<!-- prozis -->
+<g font-size="13">
+<rect x="20" y="542" width="170" height="52" rx="8" fill="none" stroke="var(--muted)" stroke-dasharray="5 4"/>
+<text x="105" y="564" text-anchor="middle" fill="var(--muted)" font-weight="700">prozis.com</text>
+<text x="105" y="582" text-anchor="middle" fill="var(--muted)">disabled</text>
+<text x="205" y="572" fill="var(--muted)">robots.txt answers 403 → not allowed, never scraped</text>
+</g>
+
+<!-- orchestrator main thread -->
+<g font-size="13">
+<rect x="680" y="140" width="200" height="374" rx="10" fill="var(--card)" stroke="currentColor" stroke-width="2"/>
+<text x="780" y="166" text-anchor="middle" font-weight="700" font-size="14">Main thread</text>
+<text x="780" y="186" text-anchor="middle" fill="var(--muted)">as each store finishes</text>
+<g id="steps"></g>
+<line x1="880" y1="320" x2="926" y2="320" stroke="currentColor" marker-end="url(#a)"/>
+<text x="905" y="310" text-anchor="middle" fill="var(--muted)">writes</text>
+
+<rect x="930" y="140" width="170" height="374" rx="10" fill="var(--card)" stroke="currentColor" stroke-width="2"/>
+<text x="1015" y="166" text-anchor="middle" font-weight="700" font-size="14">SQLite</text>
+<text x="1015" y="186" text-anchor="middle" fill="var(--muted)">roupadetreino.db</text>
+<g id="tables"></g>
+</g>
+
+<!-- after scraping -->
+<g font-size="13">
+<path d="M1015 514V600H520V636" stroke="currentColor" fill="none" marker-end="url(#a)"/>
+<text x="760" y="592" text-anchor="middle" fill="var(--muted)">then, once per day: read the day's rows</text>
+
+<rect x="400" y="640" width="240" height="72" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="520" y="664" text-anchor="middle" font-weight="700">seal_day()</text>
+<text x="520" y="682" text-anchor="middle" fill="var(--muted)">snapshot .jsonl.gz +</text>
+<text x="520" y="699" text-anchor="middle" fill="var(--muted)">SHA-256 chained to yesterday</text>
+<line x1="640" y1="676" x2="676" y2="676" stroke="currentColor" marker-end="url(#a)"/>
+
+<rect x="680" y="640" width="200" height="72" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="780" y="664" text-anchor="middle" font-weight="700">OpenTimestamps</text>
+<text x="780" y="682" text-anchor="middle" fill="var(--muted)">only the hash goes to</text>
+<text x="780" y="699" text-anchor="middle" fill="var(--muted)">4 public calendars</text>
+<line x1="880" y1="676" x2="916" y2="676" stroke="currentColor" marker-end="url(#a)"/>
+
+<rect x="920" y="640" width="180" height="72" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="1010" y="664" text-anchor="middle" font-weight="700">Encrypted backup</text>
+<text x="1010" y="682" text-anchor="middle" fill="var(--muted)">X25519 + AES-256-GCM</text>
+<text x="1010" y="699" text-anchor="middle" fill="var(--muted)">keeps the last 30</text>
+</g>
+</svg>
+</div>
+<figcaption>Only the fetching runs in parallel. A store whose prices are in the wrong currency, that returns nothing, or whose pages fail too often is saved as nothing that day, so its products are never wrongly marked inactive.</figcaption>
+</figure>
+
+<div class="figs">
+<div><b>5</b><span>stores scraped, Prozis left out</span></div>
+<div><b>~4,100</b><span>product pages a day</span></div>
+<div><b class="hi">~4–4½ h</b><span>per run, the time of the slowest store (Gymshark), down from ~8½–9 h one store after another</span></div>
+</div>
+</main>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+const rows=[
+ ['eu.youngla.com','Shopify','GET /products.json','250 products per request','shopify.py','minutes'],
+ ['aloyoga.com/en-pt','Shopify, PT market','GET /products.json','in EUR via /en-pt','shopify.py','minutes'],
+ ['eu.gymshark.com','Next.js storefront','sitemap → ~2,150 HTML pages','reads __NEXT_DATA__','gymshark.py','~4½ h'],
+ ['myprotein.pt','THG platform','sitemap → ~1,100 HTML pages','reads schema.org JSON-LD','myprotein.py','~2¼ h'],
+ ['gaspofficial.com','Centra + Next.js','Chromium renders ~860 pages','reads the Centra API answer','gasp.py + browser.py','~2 h']
+];
+const y0=140,h=64,gap=12;
+document.getElementById('rows').innerHTML=rows.map((r,i)=>{
+ const y=y0+i*(h+gap),m=y+h/2;
+ return `<rect x="20" y="${y}" width="170" height="${h}" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="105" y="${m-4}" text-anchor="middle" font-weight="700">${esc(r[0])}</text>
+<text x="105" y="${m+14}" text-anchor="middle" fill="var(--muted)">${esc(r[1])}</text>
+<line x1="190" y1="${m}" x2="426" y2="${m}" stroke="currentColor" marker-end="url(#a)"/>
+<text x="308" y="${m-8}" text-anchor="middle">${esc(r[2])}</text>
+<text x="308" y="${m+18}" text-anchor="middle" fill="var(--muted)">${esc(r[3])}</text>
+<rect x="430" y="${y}" width="170" height="${h}" rx="8" fill="var(--card)" stroke="currentColor"/>
+<text x="515" y="${m-4}" text-anchor="middle" font-weight="700">${esc(r[4])}</text>
+<text x="515" y="${m+14}" text-anchor="middle" fill="var(--muted)">thread · ${esc(r[5])}</text>
+<path d="M600 ${m}C640 ${m} 640 ${m} 676 ${m}" stroke="currentColor" fill="none" marker-end="url(#a)"/>`;
+}).join('');
+const steps=['check currency','apply category filters','save_products()','mark missing inactive','record status in runs'];
+document.getElementById('steps').innerHTML=steps.map((s,i)=>{
+ const y=212+i*58;
+ return `<rect x="696" y="${y}" width="168" height="42" rx="6" fill="none" stroke="var(--muted)"/>
+<text x="780" y="${y+26}" text-anchor="middle">${esc(s)}</text>`+(i<steps.length-1?`<line x1="780" y1="${y+42}" x2="780" y2="${y+56}" stroke="var(--muted)" marker-end="url(#a)"/>`:'');
+}).join('');
+const tables=['runs','products','variants','price_observations','product_images','daily_seals'];
+document.getElementById('tables').innerHTML=tables.map((t,i)=>`<text x="948" y="${226+i*44}">${esc(t)}</text><line x1="948" y1="${236+i*44}" x2="1080" y2="${236+i*44}" stroke="var(--muted)" stroke-width=".5"/>`).join('');
+}
+</script>
+</body>
+</html>
