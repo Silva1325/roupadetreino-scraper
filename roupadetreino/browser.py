@@ -28,6 +28,10 @@ from .http import BlockedError, FetchError, PoliteClient
 log = logging.getLogger(__name__)
 
 SKIPPED_RESOURCES = {"image", "media", "font", "stylesheet"}
+# After a data call answers 404, wait this long for a late success (a retry, or
+# the real product's call arriving after a related product's 404) before
+# concluding the product is not sold in this market.
+NOT_FOUND_GRACE_SECONDS = 2.0
 INSTALL_HINT = ("Playwright is needed for this store: "
                 ".venv\\Scripts\\python -m pip install playwright, then "
                 ".venv\\Scripts\\python -m playwright install chromium")
@@ -182,7 +186,7 @@ class PoliteBrowser:
                     # sell it in this market. Allow a short grace for a late success
                     # (a retry), then give up without waiting out the whole timeout.
                     if not_found_deadline is None:
-                        not_found_deadline = time.monotonic() + 2
+                        not_found_deadline = time.monotonic() + NOT_FOUND_GRACE_SECONDS
                     continue
                 if not response.ok:
                     continue

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from roupadetreino.browser import PageGoneError, PoliteBrowser
+from roupadetreino.browser import PageGoneError, PoliteBrowser, ProductNotFoundError
 from roupadetreino.http import BlockedError, FetchError
 
 from .test_http import FakeResponse, client
@@ -122,6 +122,24 @@ def test_collect_skips_answers_whose_body_is_gone():
                     FakeCall("https://api.example.com/products/1", status=500),
                     FakeCall("https://api.example.com/products/1", body='{"product": {"price": 1.5}}')]
     assert b._collect("https://www.shop.example.com/p/1", Gone) == [{"product": {"price": Decimal("1.5")}}]
+
+
+def test_collect_reports_a_product_not_found_in_this_market(monkeypatch):
+    monkeypatch.setattr("roupadetreino.browser.NOT_FOUND_GRACE_SECONDS", 0)
+    b, _, _ = browser()
+    b._page = SimpleNamespace(wait_for_timeout=lambda ms: None)
+    b._responses = [FakeCall("https://api.example.com/products/1", status=404, body='{"errors":{"product":"not found"}}')]
+    with pytest.raises(ProductNotFoundError, match="not sold in this market"):
+        b._collect("https://www.shop.example.com/p/1", Gone)
+
+
+def test_collect_uses_a_late_success_even_after_a_404():
+    # A related product's call 404s, then the real product's call succeeds.
+    b, _, _ = browser()
+    b._page = SimpleNamespace(wait_for_timeout=lambda ms: None)
+    b._responses = [FakeCall("https://api.example.com/products/9", status=404, body=None),
+                    FakeCall("https://api.example.com/products/1", body='{"product": {"price": 2.5}}')]
+    assert b._collect("https://www.shop.example.com/p/1", Gone) == [{"product": {"price": Decimal("2.5")}}]
 
 
 def test_collect_stops_the_api_host_when_it_refuses():
