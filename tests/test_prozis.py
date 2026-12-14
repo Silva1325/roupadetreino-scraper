@@ -148,22 +148,49 @@ def test_the_real_prozis_page_parses():
 
 # -- a whole collection --------------------------------------------------------
 
+HOST = "www.prozis.com"
+
+
+def listing(slugs):
+    """A category listing page like Prozis serves: products embedded as JSON, slashes escaped."""
+    items = ",".join('{"product":{"url":"\\/pt\\/pt\\/prozis\\/%s"}}' % s for s in slugs)
+    return ('<html><body><script>var d={"results":[' + items + ']}</script></body></html>').encode()
+
+
+def wlist(page):  return f"https://{HOST}/pt/pt/vestuario-feminino/list?page={page}"
+def mlist(page):  return f"https://{HOST}/pt/pt/vestuario-masculino/list?page={page}"
+def mbare(page):  return f"https://{HOST}/pt/pt/vestuario-masculino?page={page}"
+
+
+def gz(urls):
+    xml = "<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in urls) + "</urlset>"
+    return gzip.compress(xml.encode())
+
+
+def product_url(slug):
+    return f"{BASE}/prozis/{slug}"
+
+
+def good_page(slug):
+    return page(product_node(sku=slug, name=f"P{slug}"), breadcrumb("Vestuário Feminino", "Leggings", f"P{slug}"))
+
+
 class FakeClient:
     def __init__(self, disallowed=()):
-        self.disallowed = set(disallowed)
+        self.disallowed = tuple(disallowed)
 
     def allowed(self, url):
-        return url not in self.disallowed
+        return not any(bit in url for bit in self.disallowed)
 
 
 class FakeBrowser:
-    """Serves the gz sitemap through fetch() and rendered pages through load()."""
+    """Serves listing pages and the gz sitemap through fetch(); product pages through load()."""
 
-    def __init__(self, pages, sitemaps):
+    def __init__(self, fetches, pages):
+        self.fetches = fetches
         self.pages = pages
-        self.sitemaps = sitemaps
-        self.loaded = []
         self.fetched = []
+        self.loaded = []
         self.hosts = None
         self.seed_robots = None
 
@@ -178,7 +205,7 @@ class FakeBrowser:
 
     def fetch(self, url):
         self.fetched.append(url)
-        data = self.sitemaps[url]
+        data = self.fetches.get(url, listing([]))      # an undefined listing page = empty (past the end)
         if isinstance(data, Exception):
             raise data
         return data
@@ -193,116 +220,142 @@ class FakeBrowser:
         return RenderedPage(url=url, html=page_html, captured=[])
 
 
-def gz(urls):
-    xml = "<urlset>" + "".join(f"<url><loc>{u}</loc></url>" for u in urls) + "</urlset>"
-    return gzip.compress(xml.encode())
-
-
-def product_url(slug):
-    return f"{BASE}/prozis/{slug}"
-
-
-def good_page(sku):
-    return page(product_node(sku=sku, name=f"P{sku}"), breadcrumb("Vestuário Feminino", "Leggings", f"P{sku}"))
-
-
-def store(page_urls, pages, sitemap_urls=None, disallowed=()):
-    sitemap_urls = page_urls if sitemap_urls is None else sitemap_urls
-    return FakeClient(disallowed), FakeBrowser(pages, {SITEMAP: gz(sitemap_urls)})
-
-
 def scraper(browser, **kw):
+    kw.setdefault("min_clothing", 1)
     return ProzisScraper(source="prozis", base_url=BASE, currency="EUR",
                          browser_factory=browser.factory, **kw)
 
 
-def test_reads_product_pages_listed_in_the_sitemap():
-    a, b = product_url("a"), product_url("b")
-    other_host = "https://example.com/pt/pt/prozis/x"
-    other_market = "https://www.prozis.com/en/en/prozis/y"     # a different country path
-    client, browser = store([a, b], {a: good_page("1"), b: good_page("2")},
-                            sitemap_urls=[a, other_host, other_market, b, a])
+def test_reads_clothing_from_the_two_category_listings():
+    fetches = {
+        wlist(1): listing(["a", "b"]),          # women list at /list
+        mlist(1): PageGoneError("404"),          # men has no /list ...
+        mbare(1): listing(["c"]),                # ... it lists at the bare path
+    }
+    pages = {product_url(s): good_page(s) for s in ("a", "b", "c")}
+    client, browser = FakeClient(), FakeBrowser(fetches, pages)
 
     result = scraper(browser).fetch(client)
 
-    assert [p.external_id for p in result.products] == ["1", "2"]
+    assert sorted(p.external_id for p in result.products) == ["a", "b", "c"]
     assert browser.seed_robots is True                          # robots read through the browser
     assert browser.hosts == frozenset({"www.prozis.com", "prozis.com"})
-    assert browser.fetched == [SITEMAP]
-    assert other_host not in browser.loaded and other_market not in browser.loaded
-    assert browser.loaded.count(a) == 1                         # the duplicate is dropped
+    assert SITEMAP not in browser.fetched                       # listings used, not the sitemap
+    assert mlist(1) in browser.fetched and mbare(1) in browser.fetched   # /list 404 -> bare path
+    assert set(browser.loaded) == {product_url(s) for s in ("a", "b", "c")}
 
 
-def test_robots_disallowed_pages_are_skipped():
-    a, b = product_url("a"), product_url("b")
-    client, browser = store([a, b], {b: good_page("2")}, disallowed={a})
-
-    result = scraper(browser).fetch(client)
-
-    assert [p.external_id for p in result.products] == ["2"]
-    assert a not in browser.loaded
-    assert any("disallows" in note for note in result.skipped)
-
-
-def test_a_gone_page_is_skipped_without_counting_as_a_failure():
-    a, b = product_url("a"), product_url("b")
-    client, browser = store([a, b], {a: PageGoneError(f"{a} answered HTTP 404"), b: good_page("2")})
+def test_listing_pagination_stops_at_the_first_empty_page():
+    fetches = {wlist(1): listing(["a", "b"]), wlist(2): listing(["c"]), wlist(3): listing([])}
+    pages = {product_url(s): good_page(s) for s in ("a", "b", "c")}
+    client, browser = FakeClient(), FakeBrowser(fetches, pages)
 
     result = scraper(browser).fetch(client)
 
-    assert [p.external_id for p in result.products] == ["2"]
+    assert sorted(p.external_id for p in result.products) == ["a", "b", "c"]
+    assert wlist(2) in browser.fetched and wlist(3) in browser.fetched
+    assert wlist(4) not in browser.fetched                      # stopped at the empty page
+
+
+def test_falls_back_to_the_sitemap_when_the_listings_are_disallowed():
+    a, b = product_url("a"), product_url("b")
+    fetches = {SITEMAP: gz([a, b])}
+    pages = {a: good_page("a"), b: good_page("b")}
+    client, browser = FakeClient(disallowed=["vestuario-"]), FakeBrowser(fetches, pages)
+
+    result = scraper(browser, min_clothing=50).fetch(client)
+
+    assert sorted(p.external_id for p in result.products) == ["a", "b"]
+    assert SITEMAP in browser.fetched
+
+
+def test_falls_back_to_the_sitemap_when_the_crawl_finds_too_few():
+    a, b, c = product_url("a"), product_url("b"), product_url("c")
+    fetches = {wlist(1): listing(["a"]), SITEMAP: gz([a, b, c])}
+    pages = {a: good_page("a"), b: good_page("b"), c: good_page("c")}
+    client, browser = FakeClient(), FakeBrowser(fetches, pages)
+
+    result = scraper(browser, min_clothing=3).fetch(client)
+
+    assert sorted(p.external_id for p in result.products) == ["a", "b", "c"]
+    assert SITEMAP in browser.fetched
+
+
+def test_a_gone_product_page_is_skipped_without_counting_as_a_failure():
+    fetches = {wlist(1): listing(["a", "b"])}
+    pages = {product_url("a"): PageGoneError("answered HTTP 404"), product_url("b"): good_page("b")}
+    client, browser = FakeClient(), FakeBrowser(fetches, pages)
+
+    result = scraper(browser).fetch(client)
+
+    assert [p.external_id for p in result.products] == ["b"]
     assert len(result.skipped) == 1 and "gone" in result.skipped[0]
 
 
-def test_a_few_failed_pages_are_skipped():
-    urls = [product_url(c) for c in "abcde"]
-    pages = {u: good_page(str(n)) for n, u in enumerate(urls, start=1)}
-    pages[urls[1]] = FetchError("browser error")
-    pages[urls[2]] = "<html>no data</html>"
+def test_a_few_failed_product_pages_are_skipped():
+    slugs = list("abcde")
+    pages = {product_url(s): good_page(s) for s in slugs}
+    pages[product_url("b")] = FetchError("browser error")
+    pages[product_url("c")] = "<html>no data</html>"
+    client, browser = FakeClient(), FakeBrowser({wlist(1): listing(slugs)}, pages)
 
-    client, browser = store(urls, pages)
     result = scraper(browser).fetch(client)
 
-    assert [p.external_id for p in result.products] == ["1", "4", "5"]
+    assert sorted(p.external_id for p in result.products) == ["a", "d", "e"]
     assert len(result.skipped) == 2
 
 
-def test_too_many_failed_pages_save_nothing():
-    urls = [product_url(f"p{n}") for n in range(40)]
-    pages = {u: good_page(str(n)) for n, u in enumerate(urls)}
-    for u in urls[:12]:
-        pages[u] = FetchError("browser error")
+def test_too_many_failed_product_pages_save_nothing():
+    slugs = [f"p{n}" for n in range(40)]
+    pages = {product_url(s): good_page(s) for s in slugs}
+    for s in slugs[:12]:
+        pages[product_url(s)] = FetchError("browser error")
+    client, browser = FakeClient(), FakeBrowser({wlist(1): listing(slugs)}, pages)
 
-    client, browser = store(urls, pages)
     with pytest.raises(FetchError, match="12 of 40"):
         scraper(browser).fetch(client)
 
 
-def test_blocked_site_stops_the_whole_collection():
-    a, b = product_url("a"), product_url("b")
-    client, browser = store([a, b], {a: BlockedError("403"), b: good_page("2")})
+def test_a_blocked_product_page_stops_the_whole_collection():
+    fetches = {wlist(1): listing(["a", "b"])}
+    pages = {product_url("a"): BlockedError("403"), product_url("b"): good_page("b")}
+    client, browser = FakeClient(), FakeBrowser(fetches, pages)
 
     with pytest.raises(BlockedError):
         scraper(browser).fetch(client)
-    assert b not in browser.loaded
+    assert product_url("b") not in browser.loaded
 
 
-def test_a_page_in_another_currency_saves_nothing():
-    a = product_url("a")
-    node = product_node(sku="1", offers=offer(currency="USD", strikethrough=None))
-    client, browser = store([a], {a: page(node, breadcrumb("Vestuário", "P"))})
+def test_a_robots_disallowed_product_page_is_skipped():
+    fetches = {wlist(1): listing(["a", "b"])}
+    pages = {product_url("b"): good_page("b")}
+    client, browser = FakeClient(disallowed=["/prozis/a"]), FakeBrowser(fetches, pages)
+
+    result = scraper(browser).fetch(client)
+
+    assert [p.external_id for p in result.products] == ["b"]
+    assert product_url("a") not in browser.loaded
+    assert any("disallows" in note for note in result.skipped)
+
+
+def test_a_product_in_another_currency_saves_nothing():
+    node = product_node(sku="a", offers=offer(currency="USD", strikethrough=None))
+    pages = {product_url("a"): page(node, breadcrumb("Vestuário", "P"))}
+    client, browser = FakeClient(), FakeBrowser({wlist(1): listing(["a"])}, pages)
+
     with pytest.raises(FetchError, match="USD"):
         scraper(browser).fetch(client)
 
 
-def test_empty_sitemap_is_an_error():
-    client, browser = store([], {})
-    with pytest.raises(FetchError, match="lists no product"):
+def test_no_products_anywhere_is_an_error():
+    client, browser = FakeClient(), FakeBrowser({}, {})
+    with pytest.raises(FetchError, match="no product page"):
         scraper(browser).fetch(client)
 
 
-def test_a_sitemap_above_max_products_is_an_error():
-    urls = [product_url(f"p{n}") for n in range(5)]
-    client, browser = store(urls, {u: good_page(str(n)) for n, u in enumerate(urls)})
+def test_more_products_than_max_is_an_error():
+    slugs = [f"p{n}" for n in range(5)]
+    pages = {product_url(s): good_page(s) for s in slugs}
+    client, browser = FakeClient(), FakeBrowser({wlist(1): listing(slugs)}, pages)
     with pytest.raises(FetchError, match="above max_products"):
         scraper(browser, max_products=3).fetch(client)

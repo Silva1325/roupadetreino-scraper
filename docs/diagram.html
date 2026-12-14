@@ -110,7 +110,7 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 <div class="figs">
 <div><b>6</b><span>stores enabled · Prozis added, read through the browser like YoungLA</span></div>
 <div><b>~8,600</b><span>products and 49,759 price points, last full run before Prozis · refreshes each run</span></div>
-<div><b class="hi">~3 h</b><span>expected now that Prozis (~2,000 pages) sets the pace; stores still run in parallel</span></div>
+<div><b class="hi">~2 h</b><span>Prozis sets the pace (~1,250 clothing pages, not the whole catalogue); stores run in parallel</span></div>
 </div>
 </main>
 
@@ -123,7 +123,7 @@ const rows=[
  ['eu.gymshark.com','Next.js storefront','sitemap → 2,152 pages','reads __NEXT_DATA__','gymshark.py','≈1½–2 h'],
  ['myprotein.pt','THG platform','sitemap → 1,717 pages','reads schema.org JSON-LD','myprotein.py','≈1 h'],
  ['gaspofficial.com','Centra + Next.js','Chromium renders 800 pages','reads the Centra API answer','gasp.py + browser.py','≈1¼ h'],
- ['prozis.com/pt/pt','custom, Cloudflare','Chromium renders ~1,988 pages','reads schema.org JSON-LD · keeps clothing','prozis.py + browser.py','≈2½–3 h']
+ ['prozis.com/pt/pt','custom, Cloudflare','renders ~1,250 clothing pages','from the vestuário listings · JSON-LD','prozis.py + browser.py','≈2 h']
 ];
 const y0=140,h=54,gap=8;
 document.getElementById('rows').innerHTML=rows.map((r,i)=>{

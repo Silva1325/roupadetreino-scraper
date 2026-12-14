@@ -6,12 +6,16 @@ allows the product pages — it only blocks checkout, account, search and a few
 AJAX endpoints — so a headless browser (browser.py) reads them fine. Unlike the
 other scrapers, this one cannot use the plain HTTP client at all: it opens the
 browser with seed_robots=True, which reads robots.txt through the browser and
-hands the rules to the client, then fetches the gzipped product sitemap through
-the browser and renders each product page.
+hands the rules to the client.
 
-Prozis is mostly supplements; the clothing is kept by category
+Prozis is mostly supplements, so instead of rendering the whole product sitemap
+and throwing the supplements away, this scraper collects only the clothing URLs
+from the vestuário category listings: each listing page embeds its products as
+JSON (escaped "url" fields), fetched raw through the browser (no render), and
+then renders those product pages. If a listing cannot be read (robots, a layout
+change) it falls back to the full product sitemap — the category filter
 (include_categories: ["Vestuário"] in config.yaml), read from each page's
-schema.org breadcrumb. The page states its name, price, currency, availability
+schema.org breadcrumb, keeps the clothing either way. The page states name, price, currency, availability
 and a "was" price (a StrikethroughPrice) in JSON-LD. One page is one colour of a
 product, and the JSON-LD carries a single offer, so each page becomes one
 variant; per-size stock is not in the public data.
@@ -39,6 +43,11 @@ from ..money import to_cents
 log = logging.getLogger(__name__)
 
 PRODUCT_SITEMAP = "/sitemap_products.gz"
+# The clothing categories (their breadcrumb starts "Vestuário"). Each lists its
+# products under "/<category>/list" or, for some, the bare "/<category>" path;
+# the crawler tries "/list" first and falls back to the bare path.
+CLOTHING_CATEGORIES = ("vestuario-feminino", "vestuario-masculino")
+MAX_LIST_PAGES = 80                           # safety cap (48 products a page)
 IN_STOCK = {"InStock", "LimitedAvailability", "OnlineOnly", "PreOrder", "BackOrder"}
 
 _LD_JSON = re.compile(r"<script[^>]*type=[\"']application/ld\+json[\"'][^>]*>(.*?)</script>", re.S | re.I)
@@ -65,6 +74,8 @@ class ProzisScraper:
         currency: str,
         max_products: int = 6000,
         max_failure_ratio: float = 0.05,
+        categories: tuple[str, ...] = CLOTHING_CATEGORIES,
+        min_clothing: int = 50,
         browser_factory: BrowserFactory = PoliteBrowser,
     ) -> None:
         self.source = source
@@ -78,6 +89,9 @@ class ProzisScraper:
         self.currency = currency
         self.max_products = max_products
         self.max_failure_ratio = max_failure_ratio
+        self.categories = tuple(categories)
+        self.min_clothing = min_clothing     # below this, the crawl is treated as broken
+        self._list_re = re.compile(re.escape(self.country_path) + r"/prozis/[a-z0-9-]+", re.I)
         self.browser_factory = browser_factory
 
     # -- collection -------------------------------------------------------
@@ -94,11 +108,11 @@ class ProzisScraper:
             log.warning("%s: skipped %s", self.source, note)
 
         with self.browser_factory(client, self.hosts, seed_robots=True) as browser:
-            urls = self.product_urls(browser)
+            urls = self.product_urls(browser, client)
             if not urls:
-                raise FetchError(f"{self.source}: the sitemap lists no product page")
+                raise FetchError(f"{self.source}: found no product page to render")
             if len(urls) > self.max_products:
-                raise FetchError(f"{self.source}: sitemap lists {len(urls)} products, above "
+                raise FetchError(f"{self.source}: found {len(urls)} products, above "
                                  f"max_products ({self.max_products})")
             log.info("%s: %d product pages to render", self.source, len(urls))
 
@@ -113,7 +127,7 @@ class ProzisScraper:
                 except BlockedError:
                     raise                 # the site refused us: stop this store, save nothing
                 except PageGoneError as exc:
-                    result.skipped.append(f"{url}: gone ({exc})")   # stale sitemap entry, not a failure
+                    result.skipped.append(f"{url}: gone ({exc})")   # stale listing entry, not a failure
                     attempted -= 1
                 except (FetchError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
                     fail(f"{url}: {exc}")
@@ -137,8 +151,57 @@ class ProzisScraper:
                              f"config says {self.currency}; nothing saved")
         return result
 
-    def product_urls(self, browser: PageSource) -> list[str]:
-        """Product page URLs from the gzipped product sitemap, read through the browser."""
+    def product_urls(self, browser: PageSource, client: PoliteClient) -> list[str]:
+        """Clothing product URLs, from the vestuário category listings.
+
+        Each category lists its products under "/<category>/list" or the bare
+        "/<category>" path; both embed the products as JSON. If the listings give
+        too few URLs (robots, a layout change) we fall back to the full product
+        sitemap, and the category filter keeps the clothing either way.
+        """
+        found: dict[str, None] = {}
+        for category in self.categories:
+            base = f"https://{self.host}{self.country_path}/{category}"
+            for template in (f"{base}/list", base):   # women list at /list, men at the bare path
+                if self._crawl_listing(browser, client, template, found):
+                    break
+        if len(found) >= self.min_clothing:
+            return list(found)
+        log.warning("%s: the clothing listings gave only %d URLs; falling back to the sitemap",
+                    self.source, len(found))
+        return self._sitemap_urls(browser)
+
+    def _crawl_listing(self, browser: PageSource, client: PoliteClient,
+                       template: str, found: dict[str, None]) -> bool:
+        """Page through one listing, adding its product URLs to `found`.
+
+        Returns whether it found any (so the caller can try the next template).
+        """
+        added = False
+        for page in range(1, MAX_LIST_PAGES + 1):
+            url = f"{template}?page={page}"
+            if not client.allowed(url):
+                break                      # robots disallows the listing: caller falls back
+            try:
+                raw = browser.fetch(url)
+            except PageGoneError:
+                break                      # e.g. "/list" is a 404 for this category
+            new = False
+            for product_url in self._listing_urls(raw):
+                if product_url not in found:
+                    found[product_url] = None
+                    new = added = True
+            if not new:
+                break                      # past the last page (empty) or all repeats
+        return added
+
+    def _listing_urls(self, raw: bytes) -> list[str]:
+        """Product URLs embedded in a listing page's JSON (slashes are escaped there)."""
+        text = raw.decode("utf-8", "replace").replace("\\/", "/")
+        return [f"https://{self.host}{path}" for path in dict.fromkeys(self._list_re.findall(text))]
+
+    def _sitemap_urls(self, browser: PageSource) -> list[str]:
+        """Fallback: every product URL from the gzipped product sitemap."""
         raw = browser.fetch(self.sitemap_url)
         try:
             xml = gzip.decompress(raw).decode("utf-8", "replace")
