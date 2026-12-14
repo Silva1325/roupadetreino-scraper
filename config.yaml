@@ -45,17 +45,25 @@ backup:
 sources:
   youngla:
     type: shopify
-    enabled: false               # responde 429 logo ao 1.º pedido, mesmo após 12 min sem pedidos
-    base_url: https://www.youngla.com
-    currency: USD                # a confirmar: sem loja UE conhecida
-    # 12/12/2026: Cloudflare responde sempre 429 ao /products.json, com Retry-After: 60 fixo.
-    # Não é um limite de ritmo: insistir não resolve. Alternativa: programa de afiliados.
+    enabled: true
+    base_url: https://eu.youngla.com   # loja europeia; a www (EUA) bloqueia com 429
+    currency: EUR                # testado a 13/12/2026: a página do produto diz EUR
+    # A www.youngla.com (EUA) responde sempre 429 ao /products.json (Cloudflare, Retry-After
+    # fixo de 60). A loja EU (eu.youngla.com) responde 200 e dá os preços PT em EUR.
 
   gymshark:
-    type: shopify
-    enabled: false               # 1ª recolha: 403, a loja recusa este acesso
-    base_url: https://www.gymshark.com
+    type: gymshark
+    enabled: true
+    base_url: https://eu.gymshark.com   # loja europeia, em EUR fixo (sem depender do IP)
     currency: EUR
+    # O /products.json da Gymshark responde 403 em todos os hosts (www, eu, row), por
+    # isso não serve o scraper Shopify normal. As páginas de produto, essas, abrem (200)
+    # e trazem os dados embebidos no __NEXT_DATA__ (preço, "antes", stock, tamanhos,
+    # género, cor). O scraper 'gymshark' lê o sitemap e abre uma página por produto
+    # (cada cor é uma página): ~2150 páginas, algumas horas ao ritmo do bloco http.
+    exclude_categories:
+      - "eGift Card"             # cartões-presente: não são roupa nem equipamento
+      - "Gift Card"
 
   aloyoga:
     type: shopify

@@ -13,7 +13,9 @@ def test_project_config_is_valid():
     assert config.timezone == "Europe/Lisbon"
     assert config.database_path.is_absolute()
     scrapers = build_scrapers(config.sources)
-    assert {s.source for s in scrapers} == {"aloyoga", "myprotein", "gasp"}
+    assert {s.source for s in scrapers} == {"aloyoga", "youngla", "myprotein", "gasp", "gymshark"}
+    gymshark = next(s for s in scrapers if s.source == "gymshark")
+    assert gymshark.currency == "EUR" and gymshark.base_url == "https://eu.gymshark.com"
     alo = build_filters(config.sources)["aloyoga"]
     assert "Internal" in alo.exclude_categories and alo.skip_zero_price
     alo_scraper = next(s for s in scrapers if s.source == "aloyoga")

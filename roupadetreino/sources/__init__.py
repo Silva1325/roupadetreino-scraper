@@ -9,6 +9,7 @@ from ..config import ConfigError, SourceConfig
 from ..http import PoliteClient
 from ..models import FetchResult
 from .gasp import GaspScraper
+from .gymshark import GymsharkScraper
 from .myprotein import MyProteinScraper
 from .shopify import ShopifyScraper
 
@@ -48,6 +49,12 @@ def build_scrapers(sources: tuple[SourceConfig, ...]) -> list[Scraper]:
                 api_host=cfg.options["api_host"],
                 include_paths=cfg.options.get("include_paths") or ("/p/",),
                 gender_by_category=tuple(cfg.options.get("gender_by_category", {}).items()),
+            ))
+        elif cfg.type == "gymshark":
+            scrapers.append(GymsharkScraper(
+                source=cfg.name,
+                base_url=cfg.options["base_url"],
+                currency=cfg.options["currency"],
             ))
         else:
             raise ConfigError(
