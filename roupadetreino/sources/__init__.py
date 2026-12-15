@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol
 
 from ..classify import ProductFilter
+from ..collect import ProductEmit
 from ..config import ConfigError, SourceConfig
 from ..http import PoliteClient
 from ..models import FetchResult
@@ -19,8 +20,12 @@ from .shopify_pages import ShopifyPagesScraper
 class Scraper(Protocol):
     source: str
 
-    def fetch(self, client: PoliteClient) -> FetchResult:
-        """Return the store's whole catalogue, normalized. Never touches the database."""
+    def fetch(self, client: PoliteClient, emit: ProductEmit | None = None) -> FetchResult:
+        """Collect the store's catalogue, normalized. Never touches the database.
+
+        If `emit` is given, each product is handed to it the moment it is scraped,
+        so the run is saved as it goes; otherwise every product comes back in the
+        result. A store that does not finish keeps whatever it already emitted."""
         ...
 
 

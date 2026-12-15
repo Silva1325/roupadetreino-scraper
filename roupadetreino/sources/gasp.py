@@ -31,6 +31,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from ..browser import PageGoneError, PoliteBrowser, ProductNotFoundError, RenderedPage
 from ..classify import infer_gender
+from ..collect import Collector, ProductEmit
 from ..http import BlockedError, FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
 from ..money import to_cents
@@ -87,7 +88,7 @@ class GaspScraper:
         self.max_unsold_ratio = max_unsold_ratio
         self.browser_factory = browser_factory
 
-    def fetch(self, client: PoliteClient) -> FetchResult:
+    def fetch(self, client: PoliteClient, emit: ProductEmit | None = None) -> FetchResult:
         urls = self.product_urls(client)
         if not urls:
             raise FetchError(f"{self.source}: the sitemap lists no product page")
@@ -96,35 +97,35 @@ class GaspScraper:
                              f"({self.max_products})")
         log.info("%s: %d product pages to render", self.source, len(urls))
 
-        result = FetchResult()
+        out = Collector(self.source, self.currency, emit)
         seen: set[str] = set()
         attempted = failures = not_for_sale = 0
 
         def fail(note: str) -> None:
             nonlocal failures
             failures += 1
-            result.skipped.append(note)
+            out.skip(note)
             log.warning("%s: skipped %s", self.source, note)
 
         def unsold(note: str) -> None:
             nonlocal not_for_sale
             not_for_sale += 1
-            result.skipped.append(note)
+            out.skip(note)
             log.info("%s: not for sale here, %s", self.source, note)
 
         with self.browser_factory(client, frozenset({self.host, self.api_host})) as browser:
             for number, url in enumerate(urls, start=1):
                 if not client.allowed(url):
-                    result.skipped.append(f"{url}: robots.txt disallows it")
+                    out.skip(f"{url}: robots.txt disallows it")
                     continue
                 attempted += 1
                 try:
                     page = browser.render(url, API_PRODUCT)
                     product = parse_page(page, self.source, self.gender_rules)
                 except BlockedError:
-                    raise                 # the site refused us: stop this store, save nothing
+                    raise                 # the site refused us: stop this store, keep what we saved
                 except PageGoneError as exc:
-                    result.skipped.append(f"{url}: gone ({exc})")   # stale sitemap entry, not a failure
+                    out.skip(f"{url}: gone ({exc})")   # stale sitemap entry, not a failure
                     attempted -= 1
                 except (ProductNotFoundError, NotForSaleError) as exc:
                     unsold(f"{url}: {exc}")   # not sold in this market, not a scraping failure
@@ -133,7 +134,7 @@ class GaspScraper:
                 else:
                     if product.external_id not in seen:
                         seen.add(product.external_id)
-                        result.products.append(product)
+                        out.add(product)   # wrong-currency raises here and stops the store
                 if number % 100 == 0:
                     log.info("%s: %d/%d pages rendered", self.source, number, len(urls))
                 if failures >= 25 and failures * 2 > attempted:
@@ -148,13 +149,9 @@ class GaspScraper:
         if not_for_sale > unsold_allowed:
             raise FetchError(f"{self.source}: {not_for_sale} of {attempted} product pages were not for sale "
                              f"here (more than {unsold_allowed}); the store has probably changed; nothing saved")
-        wrong = sorted({v.currency for p in result.products for v in p.variants} - {self.currency})
-        if wrong:
-            raise FetchError(f"{self.source}: the store priced in {', '.join(wrong)}, "
-                             f"config says {self.currency}; nothing saved")
         log.info("%s: %d products, %d not for sale here, %d failures",
-                 self.source, len(result.products), not_for_sale, failures)
-        return result
+                 self.source, out.count, not_for_sale, failures)
+        return out.result()
 
     def product_urls(self, client: PoliteClient) -> list[str]:
         """Product page URLs from the sitemap, in scope, without duplicates."""

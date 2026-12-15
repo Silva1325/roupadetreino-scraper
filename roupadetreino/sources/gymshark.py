@@ -32,6 +32,7 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 from ..classify import infer_gender
+from ..collect import Collector, ProductEmit
 from ..http import BlockedError, FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
 from ..money import to_cents
@@ -67,7 +68,7 @@ class GymsharkScraper:
 
     # -- collection -------------------------------------------------------
 
-    def fetch(self, client: PoliteClient) -> FetchResult:
+    def fetch(self, client: PoliteClient, emit: ProductEmit | None = None) -> FetchResult:
         urls = self.product_urls(client)
         if not urls:
             raise FetchError(f"{self.source}: the sitemap lists no product page")
@@ -76,32 +77,32 @@ class GymsharkScraper:
                              f"({self.max_products})")
         log.info("%s: %d product pages to read", self.source, len(urls))
 
-        result = FetchResult()
+        out = Collector(self.source, self.currency, emit)
         seen: set[str] = set()
         attempted = failures = 0
 
         def fail(note: str) -> None:
             nonlocal failures
             failures += 1
-            result.skipped.append(note)
+            out.skip(note)
             log.warning("%s: skipped %s", self.source, note)
 
         for number, url in enumerate(urls, start=1):
             if not client.allowed(url):
-                result.skipped.append(f"{url}: robots.txt disallows it")
+                out.skip(f"{url}: robots.txt disallows it")
                 continue
             attempted += 1
             try:
                 page, final_url = client.get_text(url)
                 product = parse_page(page, final_url, self.source)
             except BlockedError:
-                raise                 # the site refused us: stop this store, save nothing
+                raise                 # the site refused us: stop this store, keep what we saved
             except (FetchError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 fail(f"{url}: {exc}")
             else:
                 if product.external_id not in seen:
                     seen.add(product.external_id)
-                    result.products.append(product)
+                    out.add(product)   # wrong-currency raises here and stops the store
             if number % 100 == 0:
                 log.info("%s: %d/%d pages read", self.source, number, len(urls))
             if failures >= 25 and failures * 2 > attempted:
@@ -112,11 +113,7 @@ class GymsharkScraper:
         if failures > allowed:
             raise FetchError(f"{self.source}: {failures} of {attempted} product pages failed "
                              f"(more than {allowed}); nothing saved")
-        wrong = sorted({v.currency for p in result.products for v in p.variants} - {self.currency})
-        if wrong:
-            raise FetchError(f"{self.source}: pages state prices in {', '.join(wrong)}, "
-                             f"config says {self.currency}; nothing saved")
-        return result
+        return out.result()
 
     def product_urls(self, client: PoliteClient) -> list[str]:
         """Product page URLs from the sitemap, in scope, without duplicates.

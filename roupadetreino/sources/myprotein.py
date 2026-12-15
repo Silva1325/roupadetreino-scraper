@@ -24,6 +24,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 from ..classify import infer_gender
+from ..collect import Collector, ProductEmit
 from ..http import BlockedError, FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
 from ..money import to_cents
@@ -60,7 +61,7 @@ class MyProteinScraper:
 
     # -- collection -------------------------------------------------------
 
-    def fetch(self, client: PoliteClient) -> FetchResult:
+    def fetch(self, client: PoliteClient, emit: ProductEmit | None = None) -> FetchResult:
         urls = self.product_urls(client)
         if not urls:
             raise FetchError(f"{self.source}: the sitemap lists no product in {', '.join(self.include_paths)}")
@@ -69,7 +70,7 @@ class MyProteinScraper:
                              f"({self.max_products}); check include_paths")
         log.info("%s: %d product pages to read", self.source, len(urls))
 
-        crawl = _Crawl()
+        crawl = _Crawl(Collector(self.source, self.currency, emit))
         for number, url in enumerate(urls, start=1):
             self._visit(client, url, crawl)
             if number % 100 == 0:
@@ -87,11 +88,7 @@ class MyProteinScraper:
         if crawl.failures > allowed:
             raise FetchError(f"{self.source}: {crawl.failures} of {crawl.attempted} product pages failed "
                              f"(more than {allowed}); nothing saved")
-        wrong = sorted({v.currency for p in crawl.result.products for v in p.variants} - {self.currency})
-        if wrong:
-            raise FetchError(f"{self.source}: pages state prices in {', '.join(wrong)}, "
-                             f"config says {self.currency}; nothing saved")
-        return crawl.result
+        return crawl.out.result()
 
     def product_urls(self, client: PoliteClient) -> list[str]:
         """Product page URLs from the sitemap index, in scope, without duplicates."""
@@ -113,18 +110,18 @@ class MyProteinScraper:
 
     def _visit(self, client: PoliteClient, url: str, crawl: _Crawl, followed: bool = False) -> None:
         if not client.allowed(url):
-            crawl.result.skipped.append(f"{url}: robots.txt disallows it")
+            crawl.out.skip(f"{url}: robots.txt disallows it")
             return
         crawl.attempted += 1
         try:
             page, final_url = client.get_text(url)
         except BlockedError:
-            raise                 # the site refused us: stop this store, save nothing
+            raise                 # the site refused us: stop this store, keep what we saved
         except FetchError as exc:
             crawl.fail(f"{url}: {exc}")
             return
         if followed and not self._in_scope(urlsplit(final_url).path):
-            crawl.result.skipped.append(f"{url}: leads to {final_url}, outside include_paths")
+            crawl.out.skip(f"{url}: leads to {final_url}, outside include_paths")
             return
         try:
             product, linked = parse_page(page, final_url, self.source)
@@ -136,12 +133,12 @@ class MyProteinScraper:
         if product.external_id in crawl.seen_products:
             return
         crawl.seen_products.add(product.external_id)
-        crawl.result.products.append(product)
+        crawl.out.add(product)   # wrong-currency raises here and stops the store
 
 
 class _Crawl:
-    def __init__(self) -> None:
-        self.result = FetchResult()
+    def __init__(self, out: Collector) -> None:
+        self.out = out
         self.seen_products: set[str] = set()
         self.seen_skus: set[str] = set()
         self.linked: set[str] = set()
@@ -150,7 +147,7 @@ class _Crawl:
 
     def fail(self, note: str) -> None:
         self.failures += 1
-        self.result.skipped.append(note)
+        self.out.skip(note)
         log.warning("skipped %s", note)
 
 

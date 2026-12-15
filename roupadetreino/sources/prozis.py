@@ -36,6 +36,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from ..browser import PageGoneError, PoliteBrowser, RenderedPage
 from ..classify import infer_gender
+from ..collect import Collector, ProductEmit
 from ..http import BlockedError, FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
 from ..money import to_cents
@@ -96,15 +97,15 @@ class ProzisScraper:
 
     # -- collection -------------------------------------------------------
 
-    def fetch(self, client: PoliteClient) -> FetchResult:
-        result = FetchResult()
+    def fetch(self, client: PoliteClient, emit: ProductEmit | None = None) -> FetchResult:
+        out = Collector(self.source, self.currency, emit)
         seen: set[str] = set()
         attempted = failures = 0
 
         def fail(note: str) -> None:
             nonlocal failures
             failures += 1
-            result.skipped.append(note)
+            out.skip(note)
             log.warning("%s: skipped %s", self.source, note)
 
         with self.browser_factory(client, self.hosts, seed_robots=True) as browser:
@@ -118,23 +119,23 @@ class ProzisScraper:
 
             for number, url in enumerate(urls, start=1):
                 if not client.allowed(url):
-                    result.skipped.append(f"{url}: robots.txt disallows it")
+                    out.skip(f"{url}: robots.txt disallows it")
                     continue
                 attempted += 1
                 try:
                     page = browser.load(url)
                     product = parse_page(page.html, page.url, self.source)
                 except BlockedError:
-                    raise                 # the site refused us: stop this store, save nothing
+                    raise                 # the site refused us: stop this store, keep what we saved
                 except PageGoneError as exc:
-                    result.skipped.append(f"{url}: gone ({exc})")   # stale listing entry, not a failure
+                    out.skip(f"{url}: gone ({exc})")   # stale listing entry, not a failure
                     attempted -= 1
                 except (FetchError, KeyError, TypeError, ValueError, ArithmeticError) as exc:
                     fail(f"{url}: {exc}")
                 else:
                     if product.external_id not in seen:
                         seen.add(product.external_id)
-                        result.products.append(product)
+                        out.add(product)   # wrong-currency raises here and stops the store
                 if number % 100 == 0:
                     log.info("%s: %d/%d pages rendered", self.source, number, len(urls))
                 if failures >= 25 and failures * 2 > attempted:
@@ -145,11 +146,7 @@ class ProzisScraper:
         if failures > allowed:
             raise FetchError(f"{self.source}: {failures} of {attempted} product pages failed "
                              f"(more than {allowed}); nothing saved")
-        wrong = sorted({v.currency for p in result.products for v in p.variants} - {self.currency})
-        if wrong:
-            raise FetchError(f"{self.source}: pages state prices in {', '.join(wrong)}, "
-                             f"config says {self.currency}; nothing saved")
-        return result
+        return out.result()
 
     def product_urls(self, browser: PageSource, client: PoliteClient) -> list[str]:
         """Clothing product URLs, from the vestuário category listings.

@@ -5,9 +5,15 @@ failure is written to the `runs` table instead of being hidden.
 
 Stores are scraped at the same time, one thread each (up to `max_workers`),
 each with its own forked client: every site still gets one request at a time
-with the same pause, but a slow store no longer makes the others wait. Only
-the fetching is parallel; the database is written from this thread alone, one
-store at a time, as each finishes.
+with the same pause, but a slow store no longer makes the others wait. Only the
+fetching is parallel; the database is written from this thread alone.
+
+A store is saved as it goes, not all at once at the end: each scraper hands its
+products to a sink that puts them on a queue, and this thread drains the queue
+and writes them in small batches. So a store that is blocked or crashes
+part-way keeps whatever it had already collected (its status becomes 'partial').
+Only a store that finishes has its unseen products marked inactive — a store cut
+short never reached the rest of its catalogue, so it must not deactivate it.
 """
 
 from __future__ import annotations
@@ -16,18 +22,21 @@ import json
 import logging
 import sqlite3
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from queue import Queue
 from zoneinfo import ZoneInfo
 
 from .classify import ProductFilter
 from .db import mark_missing_inactive, save_products
 from .http import BlockedError, FetchError, PoliteClient
-from .models import FetchResult
+from .models import ScrapedProduct
 from .sources import Scraper
 
 log = logging.getLogger(__name__)
+
+SAVE_BATCH = 50          # products written per transaction while a store streams
 
 
 @dataclass(frozen=True)
@@ -36,6 +45,17 @@ class RunResult:
     day: str
     status: str                  # 'ok', 'partial' or 'failed'
     details: dict[str, dict]
+
+
+@dataclass
+class _Store:
+    """Running totals for one source as its products are written."""
+    products: int = 0            # saved, after the filter
+    variants: int = 0
+    images: int = 0
+    filtered: int = 0            # dropped by the filter
+    raw: int = 0                 # seen, before the filter
+    buffer: list[ScrapedProduct] = field(default_factory=list)
 
 
 def collection_day(timezone: str, now: datetime | None = None) -> str:
@@ -99,14 +119,46 @@ def _collect(
     max_workers: int | None = None,
     paces: dict[str, dict[str, float]] | None = None,
 ) -> str:
-    """Run every scraper, filling `details`; returns the run status."""
+    """Run every scraper, writing products as they arrive and filling `details`;
+    returns the run status."""
+    paces = paces or {}
     workers = max(1, min(len(scrapers), max_workers or len(scrapers)))
+    queue: Queue = Queue()
+    stores = {scraper.source: _Store() for scraper in scrapers}
+    by_source = {scraper.source: scraper for scraper in scrapers}
+
+    def work(scraper: Scraper, forked: PoliteClient | None) -> None:
+        source = scraper.source
+        log.info("%s: collecting", source)
+        emit = lambda product: queue.put(("product", source, product))  # noqa: E731
+        try:
+            result = scraper.fetch(forked, emit)
+        except BlockedError as exc:
+            queue.put(("blocked", source, exc))
+        except FetchError as exc:
+            queue.put(("failed", source, exc))
+        except Exception as exc:
+            log.exception("%s: unexpected scraper error", source)
+            queue.put(("crashed", source, exc))
+        except BaseException as exc:                 # Ctrl+C / SystemExit inside a worker
+            queue.put(("fatal", source, exc))
+        else:
+            queue.put(("done", source, result))
+
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="scraper")
     try:
-        futures = {pool.submit(_fetch, scraper, _client_for(client, workers, (paces or {}).get(scraper.source))): scraper
-                   for scraper in scrapers}
-        for future in as_completed(futures):
-            _store(conn, futures[future], future, day, run_id, filters, details)
+        for scraper in scrapers:
+            pool.submit(work, scraper, _client_for(client, workers, paces.get(scraper.source)))
+        pending = set(stores)
+        while pending:
+            kind, source, payload = queue.get()
+            if kind == "product":
+                _buffer(conn, run_id, day, source, stores[source], payload, filters)
+            elif kind == "fatal":
+                raise payload                        # re-raise on this thread, as before
+            else:
+                _finalize(conn, run_id, day, source, stores[source], kind, payload, filters, details)
+                pending.discard(source)
     except BaseException:
         # Ctrl+C or a crash: stop the other stores at their next request instead
         # of letting them run on for hours in the background.
@@ -116,10 +168,12 @@ def _collect(
         raise
     pool.shutdown(wait=True)
 
-    ok = sum(1 for d in details.values() if d["status"] == "ok")
-    if scrapers and ok == len(scrapers):
+    statuses = [d["status"] for d in details.values()]
+    if scrapers and all(s == "ok" for s in statuses):
         return "ok"
-    return "failed" if ok == 0 else "partial"
+    if any(s in ("ok", "partial") for s in statuses):   # some data saved
+        return "partial"
+    return "failed"
 
 
 def _client_for(client: PoliteClient | None, workers: int,
@@ -131,69 +185,83 @@ def _client_for(client: PoliteClient | None, workers: int,
     return client.fork(**(pace or {}))
 
 
-def _fetch(scraper: Scraper, client: PoliteClient | None) -> FetchResult:
-    log.info("%s: collecting", scraper.source)
-    return scraper.fetch(client)
+def _buffer(conn: sqlite3.Connection, run_id: int, day: str, source: str,
+            store: _Store, product: ScrapedProduct, filters: dict[str, ProductFilter]) -> None:
+    store.buffer.append(product)
+    if len(store.buffer) >= SAVE_BATCH:
+        _flush(conn, run_id, day, source, store, filters)
 
 
-def _store(
+def _flush(conn: sqlite3.Connection, run_id: int, day: str, source: str,
+           store: _Store, filters: dict[str, ProductFilter]) -> None:
+    """Filter and write the buffered products, one transaction. Products that
+    are already saved stay saved even if the store is cut short after this."""
+    batch, store.buffer = store.buffer, []
+    if not batch:
+        return
+    store.raw += len(batch)
+    kept, dropped = filters.get(source, ProductFilter()).apply(batch)
+    store.filtered += dropped
+    if kept:
+        stats = save_products(conn, run_id, day, kept)
+        store.products += stats.products
+        store.variants += stats.variants
+        store.images += stats.images
+
+
+def _finalize(
     conn: sqlite3.Connection,
-    scraper: Scraper,
-    future: Future,
-    day: str,
     run_id: int,
+    day: str,
+    source: str,
+    store: _Store,
+    kind: str,
+    payload: object,
     filters: dict[str, ProductFilter],
     details: dict[str, dict],
 ) -> None:
-    """Record one finished scraper: save its products, or why it failed."""
-    source = scraper.source
-    try:
-        result = future.result()
-    except BlockedError as exc:
-        log.error("%s: blocked: %s", source, exc)
-        details[source] = {"status": "blocked", "error": str(exc)}
-        return
-    except FetchError as exc:
-        log.error("%s: fetch failed: %s", source, exc)
-        details[source] = {"status": "failed", "error": str(exc)}
-        return
-    except Exception as exc:  # isolate one broken scraper from the rest, but log it fully
-        log.exception("%s: unexpected scraper error", source)
-        details[source] = {"status": "failed", "error": f"{type(exc).__name__}: {exc}"}
+    """Record one finished store, after writing whatever it still had buffered."""
+    skipped = 0
+    if kind == "done":
+        store.buffer.extend(payload.products)   # products a non-streaming scraper returned
+        skipped = len(payload.skipped)
+    _flush(conn, run_id, day, source, store, filters)   # keep what was collected, even on error
+
+    if kind != "done":
+        error = f"{type(payload).__name__}: {payload}" if kind == "crashed" else str(payload)
+        if store.products:
+            # Saved something, then stopped: keep it, but do not deactivate the
+            # rest (we never reached it).
+            log.error("%s: %s after saving %d products (kept)", source, kind, store.products)
+            details[source] = {"status": "partial", "error": error, "products": store.products,
+                               "variants": store.variants, "images": store.images, "filtered": store.filtered}
+        else:
+            status = "blocked" if kind == "blocked" else "failed"
+            log.error("%s: %s: %s", source, status, error)
+            details[source] = {"status": status, "error": error}
         return
 
-    if not result.products:
+    if store.raw == 0:
         # An empty catalogue almost always means the site changed, not that
         # every product vanished; don't deactivate everything.
         log.error("%s: no products returned", source)
-        details[source] = {"status": "failed", "error": "no products returned",
-                           "skipped": len(result.skipped)}
+        details[source] = {"status": "failed", "error": "no products returned", "skipped": skipped}
         return
-
-    products, filtered = filters.get(source, ProductFilter()).apply(result.products)
-    if not products:
+    if store.products == 0:
         # Everything filtered out points to a wrong filter, not an empty store.
-        log.error("%s: all %d products were filtered out; check the filter in config", source, filtered)
-        details[source] = {"status": "failed", "error": "all products filtered out",
-                           "filtered": filtered}
+        log.error("%s: all %d products were filtered out; check the filter in config", source, store.filtered)
+        details[source] = {"status": "failed", "error": "all products filtered out", "filtered": store.filtered}
         return
 
-    try:
-        stats = save_products(conn, run_id, day, products)
-        deactivated = mark_missing_inactive(conn, source, day)
-    except sqlite3.Error as exc:
-        log.exception("%s: database error, nothing saved for this source", source)
-        details[source] = {"status": "failed", "error": f"database: {exc}"}
-        return
-
+    deactivated = mark_missing_inactive(conn, source, day)
     details[source] = {
         "status": "ok",
-        "products": stats.products,
-        "variants": stats.variants,
-        "images": stats.images,
-        "skipped": len(result.skipped),
-        "filtered": filtered,
+        "products": store.products,
+        "variants": store.variants,
+        "images": store.images,
+        "skipped": skipped,
+        "filtered": store.filtered,
         "deactivated": deactivated,
     }
     log.info("%s: %d products, %d variants, %d filtered out, %d skipped",
-             source, stats.products, stats.variants, filtered, len(result.skipped))
+             source, store.products, store.variants, store.filtered, skipped)

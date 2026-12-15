@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from ..classify import infer_gender
+from ..collect import ProductEmit
 from ..http import FetchError, PoliteClient
 from ..models import FetchResult, ScrapedImage, ScrapedProduct, ScrapedVariant
 from ..money import to_cents
@@ -48,7 +49,10 @@ class ShopifyScraper:
         self.page_size = page_size
         self.max_pages = max_pages
 
-    def fetch(self, client: PoliteClient) -> FetchResult:
+    def fetch(self, client: PoliteClient, emit: ProductEmit | None = None) -> FetchResult:
+        # The whole catalogue comes in a handful of requests and the currency is
+        # confirmed only once it is all collected, so this store is saved in one
+        # go (the orchestrator writes the returned products); `emit` is unused.
         result = FetchResult()
         seen: set[str] = set()
         for page in range(1, self.max_pages + 1):

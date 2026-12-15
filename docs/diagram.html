@@ -30,11 +30,11 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 <body>
 <main class="band">
 <h1>How the scraper collects a day of prices</h1>
-<p class="lead">One command, <code>python -m roupadetreino run</code>, scrapes every enabled store at the same time, saves the results one store at a time, then seals, timestamps and backs up the day.</p>
+<p class="lead">One command, <code>python -m roupadetreino run</code>, scrapes every enabled store at the same time, saves each store's products as they arrive, then seals, timestamps and backs up the day.</p>
 
 <figure>
 <div class="scroll">
-<svg viewBox="0 0 1120 760" role="img" aria-label="Six stores are scraped in parallel threads, each with its own method; the main thread saves each finished store to SQLite, then the day is sealed, anchored with OpenTimestamps and backed up encrypted.">
+<svg viewBox="0 0 1120 760" role="img" aria-label="Six stores are scraped in parallel threads, each with its own method; the main thread saves each store's products as they arrive in SQLite, then the day is sealed, anchored with OpenTimestamps and backed up encrypted.">
 <defs>
 <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
 </defs>
@@ -104,7 +104,7 @@ figcaption{margin-top:14px;color:var(--muted);font-size:15px;max-width:80ch}
 </g>
 </svg>
 </div>
-<figcaption>Only the fetching runs in parallel. A store whose prices are in the wrong currency, that returns nothing, that is blocked (HTTP 429), or whose pages fail too often is saved as nothing that day, so its products are never wrongly marked inactive.</figcaption>
+<figcaption>Only the fetching runs in parallel. Each store is saved as it goes, so one that is blocked (HTTP 429) or fails part-way keeps what it had already collected (status <em>partial</em>). Only a store that finishes has its unseen products marked inactive — one cut short never reached the rest of its catalogue, so it is left untouched.</figcaption>
 </figure>
 
 <div class="figs">
@@ -139,7 +139,7 @@ document.getElementById('rows').innerHTML=rows.map((r,i)=>{
 <text x="515" y="${m+14}" text-anchor="middle" fill="var(--muted)">thread · ${esc(r[5])}</text>
 <path d="M600 ${m}C640 ${m} 640 ${m} 676 ${m}" stroke="currentColor" fill="none" marker-end="url(#a)"/>`;
 }).join('');
-const steps=['check currency','apply category filters','save_products()','mark missing inactive','record status in runs'];
+const steps=['apply category filters','save_products() in batches','mark missing inactive (if finished)','record status in runs'];
 document.getElementById('steps').innerHTML=steps.map((s,i)=>{
  const y=212+i*58;
  return `<rect x="696" y="${y}" width="168" height="42" rx="6" fill="none" stroke="var(--muted)"/>

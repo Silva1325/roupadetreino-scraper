@@ -8,15 +8,33 @@ from tests.conftest import make_product
 
 
 class StubScraper:
+    """Returns its whole catalogue at once (no streaming), as the Shopify (Alo)
+    scraper does; the orchestrator saves the returned products."""
     def __init__(self, source, products=None, error=None):
         self.source = source
         self.products = products or []
         self.error = error
 
-    def fetch(self, client):
+    def fetch(self, client, emit=None):
         if self.error:
             raise self.error
         return FetchResult(products=self.products, skipped=["bad one"])
+
+
+class StreamingScraper:
+    """Emits each product as a browser scraper does, then finishes or raises
+    (after emitting what it had, as a mid-run block would)."""
+    def __init__(self, source, products=None, error=None):
+        self.source = source
+        self.products = products or []
+        self.error = error
+
+    def fetch(self, client, emit=None):
+        for product in self.products:
+            emit(product)
+        if self.error:
+            raise self.error
+        return FetchResult(products=[], skipped=["bad one"])
 
 
 def run(conn, scrapers, day="2026-12-12"):
@@ -101,10 +119,10 @@ def test_sources_are_fetched_at_the_same_time_and_saved_from_the_main_thread(con
     fetch_threads = set()
 
     class ConcurrentScraper(StubScraper):
-        def fetch(self, client):
+        def fetch(self, client, emit=None):
             fetch_threads.add(threading.current_thread().name)
             barrier.wait()
-            return super().fetch(client)
+            return super().fetch(client, emit)
 
     scrapers = [ConcurrentScraper(s, [make_product(f"p-{s}", source=s)]) for s in "abc"]
     result = run_collection(conn, scrapers, client=None, day="2026-12-12", now=lambda: "t", max_workers=3)
@@ -120,12 +138,12 @@ def test_one_worker_runs_sources_one_after_another(conn):
     overlap = []
 
     class SerialScraper(StubScraper):
-        def fetch(self, client):
+        def fetch(self, client, emit=None):
             overlap.append(len(running))
             running.append(self.source)
             threading.Event().wait(0.01)
             running.remove(self.source)
-            return super().fetch(client)
+            return super().fetch(client, emit)
 
     scrapers = [SerialScraper(s, [make_product(f"p-{s}", source=s)]) for s in "abc"]
     assert run_collection(conn, scrapers, client=None, day="2026-12-12", now=lambda: "t",
@@ -150,9 +168,9 @@ def test_each_store_gets_its_own_pause(conn):
     seen = {}
 
     class PaceScraper(StubScraper):
-        def fetch(self, client):
+        def fetch(self, client, emit=None):
             seen[self.source] = client.pace
-            return super().fetch(client)
+            return super().fetch(client, emit)
 
     root = FakeClient()
     scrapers = [PaceScraper(s, [make_product(f"p-{s}", source=s)]) for s in "ab"]
@@ -163,3 +181,44 @@ def test_each_store_gets_its_own_pause(conn):
                        max_workers=workers, paces=paces)
         assert seen["a"] == paces["a"]
         assert seen["b"] == {}
+
+
+def test_a_blocked_store_keeps_what_it_already_collected(conn):
+    ps = [make_product(f"p{i}", source="a") for i in range(3)]
+    result = run(conn, [StreamingScraper("a", ps, error=BlockedError("429 rate limited"))])
+    assert result.status == "partial"
+    d = result.details["a"]
+    assert d["status"] == "partial" and d["products"] == 3 and "429" in d["error"]
+    assert conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] == 3     # saved before the block
+
+
+def test_a_cut_short_store_does_not_deactivate_what_it_never_reached(conn):
+    full = [make_product(x, source="a") for x in ("a", "b", "c")]
+    run(conn, [StubScraper("a", full)], day="2026-12-12")              # all three saved, active
+    reached = [make_product(x, source="a") for x in ("a", "b")]       # next day it blocks after two
+    result = run(conn, [StreamingScraper("a", reached, error=BlockedError("429"))], day="2026-12-13")
+    assert result.details["a"]["status"] == "partial"
+    active = dict(conn.execute("SELECT external_id, is_active FROM products").fetchall())
+    assert active == {"a": 1, "b": 1, "c": 1}        # nothing deactivated — 'c' was never reached
+
+
+def test_streamed_products_are_written_in_batches_from_the_main_thread(conn, monkeypatch):
+    import threading
+
+    from roupadetreino import orchestrator
+    monkeypatch.setattr(orchestrator, "SAVE_BATCH", 2)
+    calls = []
+    real = orchestrator.save_products
+
+    def spy(conn, run_id, day, products):
+        calls.append((len(products), threading.current_thread().name))
+        return real(conn, run_id, day, products)
+
+    monkeypatch.setattr(orchestrator, "save_products", spy)
+
+    ps = [make_product(f"p{i}", source="a") for i in range(5)]
+    result = run(conn, [StreamingScraper("a", ps)])
+
+    assert result.details["a"]["products"] == 5
+    assert [n for n, _ in calls] == [2, 2, 1]        # written as it goes, not all at the end
+    assert all(name == threading.current_thread().name for _, name in calls)   # main thread only
